@@ -1,0 +1,9 @@
+# Network diagnostics and OS portability — research only
+Дата: 2026-12-12. Статус: RESEARCH / PROPOSAL, не реализовано и не принято как критерий релиза. Только документация; никаких операций с живыми устройствами, новых зависимостей, автоматических изменений или обязательных задач.
+
+Public-safe generic methods; no deployment, operational inventory or field measurements. Debian 13 is a candidate for future qualification, not an MVP expansion or production baseline change.
+- Inspect running/installed kernel and distribution package advisory rather than assuming a newer distribution fixes a CVE. CVE-2026-139281 tracker https://security-tracker.debian.org/tracker/CVE-2026-139281 and Ubuntu https://ubuntu.com/security/CVE-2026-139281. Debian 12 and 13 were both listed vulnerable at review; recheck when needed.
+- Supported Debian release upgrade documented at https://www.debian.org/releases/trixie/release-notes/. Ubuntu to Debian: clean provisioning and protected restore, not cross-distribution apt swap. Qualify on disposable system first; recovery console/snapshot/restore required before operator-approved change.
+- Diagnose A/AAAA/HTTPS, resolver-specific RCODE and latency, transport families, HTTP ALPN and full body separately; unsupported features UNKNOWN/UNSUPPORTED. DNS ANY refusal is not an outage. Intermediate ICMP loss does not prove forwarding loss. PMTU/ICMP PTB and bidirectional observations; avoid automatic tuning.
+- Management reachability and application E2E separately; service listening and decoy HTTP do not prove application client success. Preserve ownership/rollback, independent entry/transit/exit and policy. Never collect raw secrets. Standard tools before optional eBPF PWRU (https://github.com/cilium/pwru).
+No new executor capability, no implementation, no CI/field acceptance, no MVP change. Separate explicit operator approval and proof required.
