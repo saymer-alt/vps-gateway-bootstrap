@@ -1,5 +1,9 @@
 # WEM — WARP Endpoint Manager (MVP-1)
 
+Version: `0.1.0-mvp1` (single source `wem/__init__.py`; CLI `wem version` prints `wem 0.1.0-mvp1`).
+License: MIT — see `LICENSE`.
+Release notes: [RELEASE-NOTES.md](RELEASE-NOTES.md).
+
 **NOT PRODUCTION READY.** This is the autonomous, mock-only MVP-1 diagnostic tool approved for `tools/wem/` in the VPS gateway repository. It does not touch production VPS, Mihomo, Cloudflare, WARP accounts, or Scout.
 
 ## Purpose
@@ -17,12 +21,38 @@ No real network calls, HTTP requests, sockets, Scout execution, subprocesses, se
 
 ## Requirements
 
-- Python 3.8+ (verified on Python 3.8.13); standard library only; no installation required.
+- Python 3.8+ (verified on Python 3.8.13); standard library only; no external Python dependencies; no installation required.
 - Run from the repository root without installing a package:
 
 ```bash
 PYTHONPATH=tools/wem python3 -m wem --help
 ```
+
+## Input formats
+
+- Configuration: strict JSON schema version 1 (`schema_version`, `mihomo`, `scout`, `allowlist`, `health_policy`, `mass_guard`).
+- Mihomo mock fixture: strict JSON schema version 1 (`version`, `proxies`, optional `global`, `proxy`, `delay`).
+- Scout input: synthetic v0.19.0 JSON schema v1 result document (`--scout-json`) or NDJSON stream ending with one `done` event (`--scout-stream-json`). No real Scout process is executed.
+- All examples/fixtures are synthetic (RFC 5737 addresses and `.invalid` hosts).
+
+## Release 0.1.0-mvp1 quickstart (from release archive)
+
+The release archive `wem-0.1.0-mvp1.tar.gz` is autonomous: it contains the `wem/` package, `examples/`, `docs/`, README, release notes and LICENSE; no full repository checkout, root, network or credentials are required. Unpack it and run from its `wem-0.1.0-mvp1/` directory:
+
+```bash
+tar -xzf wem-0.1.0-mvp1.tar.gz
+cd wem-0.1.0-mvp1
+python3 --version
+PYTHONPATH=. python3 -m wem --help
+PYTHONPATH=. python3 -m wem version
+PYTHONPATH=. python3 -m wem config validate --config examples/healthy_config.json --json
+PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json
+PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json --json
+PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json --scout-json examples/scout_healthy.json --scout-version 0.19.0 --scout-observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --json
+PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/degraded_mihomo_fixture.json --json
+```
+
+Expected: help/version/config valid exit 0; healthy human/JSON status `HEALTHY` exit 0; Scout fixture accepted (`automatic_changes_allowed=false`); degraded fixture produces overall `UNKNOWN` with mass guard active and exit 3. The release archive excludes development tests; the full test suite lives in the repository and WEM-05A acceptance source snapshot.
 
 ## CLI examples
 
@@ -36,6 +66,8 @@ PYTHONPATH=tools/wem python3 -m wem status --config wem.json --mihomo-fixture fi
 ```
 
 `--config` and `--json` may be placed before or after the leaf subcommand (`wem --config X status --json` and `wem status --config X --json` both work). `--scout-json` and `--scout-stream-json` are repeatable. `--mihomo-fixture` is a synthetic fixture file; no live Mihomo API is contacted.
+
+CLI usage: `wem [--config FILE] [--json] <command>`, commands `help`, `version`, `config validate --config FILE [--json]`, `status --config FILE --mihomo-fixture FILE [--scout-json FILE ...] [--scout-stream-json FILE ...] [--scout-version X.Y.Z] [--scout-observed-at ISO8601] [--json]`. No other commands exist in MVP-1.
 
 Exit codes:
 
@@ -100,6 +132,10 @@ Normative contracts for this implementation are the accepted WEM-02A documents (
 - No Mihomo configuration parsing/editing, backup, reload, or automatic replacement in MVP-1.
 - No daemon, GUI, SQLite, plugins, updater, or YAML parser.
 - `HEALTHY` in MVP-1 means only that the synthetic/mock contract was satisfied; it is **not** production qualification.
+- **Scout limitations**: synthetic JSON/stream adapter only; no scan execution; version is supplied via `--scout-version`; timestamps via `--scout-observed-at` or file mtime; schema v1 lacks packet count/binary version/timestamp; `working` is discovery evidence, never automatic `HEALTHY`.
+- **Mihomo mock adapter limitations**: fixture JSON only; active delay is transport-level and requires snapshot `alive=true` to count as PASS; expected-status verification relies on fixture snapshot; HTTP history and `/version` are simulated; no real API/auth/network.
+- **Mass guard**: G1–G5 report-only; active guard makes overall `UNKNOWN`, downgrades affected negative direct verdicts to `UNKNOWN` preserving `evidence_state`, and `automatic_changes_allowed` remains `false`.
+- No Mihomo history analytics/storage, Monitor, Maintenance, UDP/DNS qualification, endpoint replacement, rollback or real Mihomo HTTP adapter exist in this release. See [RELEASE-NOTES.md](RELEASE-NOTES.md) and `docs/`.
 
 ## Tests
 

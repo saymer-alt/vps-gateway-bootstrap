@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "global": {"network_error": false},
+  "version": {"status": 200, "json": {"meta": true, "version": "v1.19.36"}},
+  "proxies": {
+    "status": 200,
+    "json": {
+      "proxies": {
+        "WARP-WG-SYNTH-1": {
+          "name": "WARP-WG-SYNTH-1",
+          "type": "WireGuard",
+          "server": "198.51.100.10",
+          "port": 2408,
+          "alive": true,
+          "dialer-proxy": "",
+          "history": [{"delay": 42}]
+        }
+      }
+    }
+  },
+  "proxy": {
+    "WARP-WG-SYNTH-1": {
+      "status": 200,
+      "json": {
+        "name": "WARP-WG-SYNTH-1",
+        "type": "WireGuard",
+        "server": "198.51.100.10",
+        "port": 2408,
+        "alive": true,
+        "dialer-proxy": "",
+        "history": [{"delay": 42}]
+      }
+    }
+  },
+  "delay": {
+    "WARP-WG-SYNTH-1": {
+      "https://example.invalid/204": [
+        {"status": 200, "json": {"delay": 42}},
+        {"status": 200, "json": {"delay": 43}},
+        {"status": 200, "json": {"delay": 44}}
+      ],
+      "https://example.invalid/status": [
+        {"status": 200, "json": {"delay": 45}},
+        {"status": 200, "json": {"delay": 46}},
+        {"status": 200, "json": {"delay": 47}}
+      ]
+    }
+  }
+}
