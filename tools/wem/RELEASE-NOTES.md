@@ -1,11 +1,79 @@
-# WEM 0.1.0-mvp1 Release Notes
+# WEM Release Notes
+
+## WEM 0.2.0-mvp2 — Passive Mihomo Monitor & History
+
+Release version: `0.2.0-mvp2` (single source `wem/__init__.py`; `wem version` prints `wem 0.2.0-mvp2`).
+Status: **MONITOR_ONLY implementation, synthetic/loopback verified — NOT PRODUCTION QUALIFIED.**
+
+### Implemented
+- Passive HTTP transport (`wem/http_client.py`): Python stdlib `http.client`, loopback-only
+  destination (127.0.0.1/::1/localhost), no redirects, no environment HTTP proxy, bounded
+  connect/read/total timeout, bounded response size, strict JSON (duplicate keys/NaN
+  rejected), error mapping 401/403/404/429/500/503/504/3xx/timeout/connection refused,
+  Bearer secret or explicit none, no secret in logs/DB/CLI/exceptions.
+- Allowed API calls only: `GET /version`, `GET /proxies`, optional fallback
+  `GET /proxies/{name}` (URL-escaped, no query); normal cycle makes exactly two GETs.
+  No active delay endpoints, no group/delay, no PUT/PATCH/DELETE, no reload/selection/Scout.
+- History parser and metrics (`wem/history.py`): strict RFC3339 nanosecond timestamps
+  normalized to UTC ns; `delay=0` = failed health check (not packet loss); bounded 10-entry
+  history understood; oldest→newest sorted; duplicate idempotence; conflict events;
+  `main` vs `extra[url]` series stored separately; raw URL/query strings never stored;
+  total/success/fail, success rate, mean/median successful delay, trailing streaks,
+  last success/failure, freshness, actual coverage, gaps, insufficient evidence; windows
+  15m/1h/24h/7d (default 1h/24h).
+- Coordinator contract fixes C01–C05:
+  - C01 state precedence: API unavailable / unknown generation / ambiguous /
+    insufficient / stale → `UNKNOWN`; thresholds applied only with sufficient data;
+    passive monitor never emits `FAILED`.
+  - C02 generation limitations: explicit operator token only; missing →
+    `GENERATION_UNKNOWN`; reused/ambiguous token → `AMBIGUOUS_HISTORY`; conservative
+    boundary cutoff persisted and old history never transferred to a new generation;
+    no claim of automatic endpoint-change detection; no production YAML reading.
+  - C03 series separation and no raw URL storage.
+  - C04 bounded retention across all operational tables (default 30 days), DB/WAL
+    permissions 0600/state dir 0700, no VACUUM per 30 s, transactional safe failure.
+  - C05 configurable intervals/retention and no hardcoded VPS paths in core logic;
+    `FUTURE_ROUTER_PORTABILITY` (Keenetic/Netcraze/Entware/KAS) documented as deferred
+    research only.
+- SQLite storage (`wem/storage.py`): schema version via `PRAGMA user_version=1`, WAL,
+  foreign keys, busy_timeout, quick_check, dedup UNIQUE key, observation conflicts,
+  monitor runs/outcomes, API failures, gaps, selected exit changes, group state,
+  retention pruning, non-blocking flock lock, multi-instance isolation, symlink refusal.
+- Monitor orchestration (`wem/monitor.py`): one passive cycle; selected exit (`now`/`fixed`)
+  and reserve state from groups; selected-exit change events; simultaneous degradation
+  summary; `automatic_changes_allowed=false`; `SKIPPED_OVERLAP` safe exit 0.
+- CLI 0.2.0-mvp2: preserves MVP-1 `version`, `config validate`, mock `status` and exit codes;
+  adds `monitor once --live`, `monitor once --mock-fixture`, `status --live`,
+  `history --live`; schema v2 config validation; live requires both passive mode and
+  explicit `--live`; exit codes 0/2/3/4/5/1 documented; human/JSON reports.
+- Documentation: `README.md`, `docs/mvp2-contracts.md`, updated amendments/roadmap/
+  regression backlog/fleet compatibility, synthetic `examples/wem_config_v2.json`,
+  `examples/wem_config_v2_ee_3proxies.json`, installation/EE pilot/uninstall guides.
+- Packaging/systemd templates: `systemd/wem-monitor.service`, `systemd/wem-monitor.timer`
+  (templates only; not installed by WEM; static verification only in M2-03); standalone
+  `wem-0.2.0-mvp2.tar.gz` release archive with deterministic build verification.
+- Tests: 125 PASS on Python 3.8.13 (83 existing MVP-1 tests preserved + 42 new MVP-2 tests
+  covering M2-T01…M2-T34 and C01–C05 with synthetic loopback HTTP server); M2-03 adds
+  packaging/systemd regression tests (see M2-03 acceptance artifacts).
+
+### Limitations
+- NOT PRODUCTION QUALIFIED; no real Mihomo runtime/pilot qualification performed.
+- No systemd unit installation, no deployment, no production access, no real Scout/WARP.
+- No automatic endpoint replacement, reload, config write, maintenance or rollback; no GUI/
+  web/daemon/central server; no UDP/DNS active qualification; no external dependencies.
+- Endpoint generation is an operator assertion only; API does not expose server/port.
+- DIRECT-AWG and DIALER-WG remain passive-observation profiles requiring separate
+  production qualification.
+- Router portability remains deferred research (`FUTURE_ROUTER_PORTABILITY`), not implemented.
+
+## WEM 0.1.0-mvp1 Release Notes
 
 Release: `wem-0.1.0-mvp1.tar.gz`
 Version: `0.1.0-mvp1` (single source: `wem/__init__.py`; CLI `wem version` prints `wem 0.1.0-mvp1`).
 License: MIT (see `LICENSE`).
 Status: **MVP-1 mock-only diagnostics — NOT PRODUCTION READY.**
 
-## Implemented in this release
+### Implemented in this release
 - Strict JSON configuration validation (schema version 1, unknown fields/duplicates/NaN rejected, mock-only mode).
 - Mock Mihomo API adapter (`/version`, `/proxies`, `/proxies/{name}`, mock delay) from synthetic fixture JSON; no sockets/HTTP.
 - Synthetic WARP Scout v0.19.0 JSON schema v1 adapter for JSON and NDJSON stream inputs; no Scout execution.
@@ -16,7 +84,7 @@ Status: **MVP-1 mock-only diagnostics — NOT PRODUCTION READY.**
 - 83 synthetic tests (64 original WEM-03A + 19 WEM-04A regressions) PASS on Python 3.8.13.
 - WEM-04A fixes included: large-integer validation; per-proxy delay 404 handling; exact proxy type matching; nanosecond timestamps; `measured=true` null-loss rejection; strict fixture body parsing; `FRESHNESS_UNKNOWN`; `SAMPLE_SIZE_UNKNOWN`; DIRECT-AWG qualification guard; snapshot name validation; semver-like Scout version validation.
 
-## Limitations (not implemented; not claimed)
+### Limitations (not implemented; not claimed)
 - No real Mihomo API adapter; no network/HTTP/socket calls.
 - No Mihomo history analytics, history storage, retention, dedup or endpoint generation tracking.
 - No Monitor or Maintenance components, timers, daemon, locking or automatic operation.
@@ -27,11 +95,11 @@ Status: **MVP-1 mock-only diagnostics — NOT PRODUCTION READY.**
 - No systemd/cron/pip packages/Docker/installer; no production deployment.
 - Production deployment is prohibited with this release.
 
-## Preserved architecture amendments (not implemented here)
+### Preserved architecture amendments (not implemented here)
 - Amendment #1: Mihomo + functional checks are the primary operational diagnostics; WARP Scout is candidate discovery/pre-qualification only (`Scout PASS != production PASS`); Monitor/Maintenance and history deduplication/endpoint generation tracking remain future work.
 - Amendment #2: DIRECT-WG (EE first pilot), DIRECT-AWG (Moscow, separate qualification), DIALER-WG (Moscow, separate qualification); `MONITOR_ONLY`, `DRY_RUN`, `AUTO_MAINTENANCE` are future modes, not MVP-1 CLI commands.
 - Four autonomous WEM instances (one codebase/version, per-instance config/allowlist/history/account refs/intervals), no central server; EE first pilot, Moscow AWG/DIALER-WG separate qualification; fail-closed preserved; mass automatic replacements prohibited.
 - Details: `docs/architecture-amendments.md`, `docs/fleet-compatibility.md`, `docs/regression-backlog.md`, `docs/roadmap.md`.
 
-## Release archive contents
+### Release archive contents
 `wem/` package, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, synthetic `examples/` (config, healthy Mihomo fixture, Scout fixture, degraded/UNKNOWN fixture), and `docs/` architecture records. Tests and full repository checkout are not required to run the release and are excluded from the release archive; the full source snapshot with tests is in the WEM-05A acceptance artifacts.

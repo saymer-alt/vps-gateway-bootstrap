@@ -1,0 +1,54 @@
+# WEM passive monitor — one passive cycle (MONITOR_ONLY, NOT PRODUCTION QUALIFIED)
+# Install only as an operator-controlled pilot unit; do not edit Mihomo config from WEM.
+#
+# Exit code semantics (see docs/mvp2-contracts.md):
+#   0 = success; 3 = run completed with diagnostic degradation/suspect/unknown findings
+#       (normal completion via SuccessExitStatus); 4 = API failure (visible failure);
+#   5 = storage failure (visible failure); 2 = config/usage error; 1 = internal error.
+# No Restart loop: degradation/API failures are surfaced in status/journal, not retried in
+# an infinite loop. Overlap is guarded by systemd oneshot activation and WEM flock.
+[Unit]
+Description=WEM passive Mihomo monitor (MONITOR_ONLY, single cycle)
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+User=wem
+Group=wem
+WorkingDirectory=/opt/wem
+Environment=PYTHONPATH=/opt/wem
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m wem monitor once --config /etc/wem/wem.json --live
+SuccessExitStatus=0 3
+TimeoutStartSec=25s
+TimeoutStopSec=10s
+Restart=no
+StateDirectory=wem
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/wem
+ReadOnlyPaths=/etc/wem /opt/wem
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+SyslogIdentifier=wem-monitor
