@@ -82,7 +82,7 @@ Important config rules: unknown fields, duplicate JSON keys, `NaN`/`Infinity`, b
 
 ## Health interpretation (summary)
 
-- Only `transport=wireguard` with `path_kind=direct` can receive `HEALTHY`/`FAILED` in MVP-1. Nested (`dialer-proxy`) and MASQUE entries are observation-only `UNKNOWN`.
+- Only `transport=wireguard` with `path_kind=direct` (without `amnezia-wg-option`) can receive `HEALTHY`/`FAILED` in MVP-1. Nested (`dialer-proxy`), DIRECT-AWG (`amnezia-wg-option`, reason `DIRECT_AWG_REQUIRES_QUALIFICATION`) and MASQUE entries are observation-only `UNKNOWN`.
 - `UNKNOWN` is never `FAILED`; missing data/absence is not a negative measurement.
 - Scout `working` is not automatically `HEALTHY`; active mock evidence is required for `HEALTHY`.
 - `HEALTHY` requires all configured mock active attempts to pass with a proxy snapshot `alive=true`, fresh valid data, no negative Scout signal, and no active mass guard.
@@ -91,7 +91,7 @@ Important config rules: unknown fields, duplicate JSON keys, `NaN`/`Infinity`, b
 - 5% loss at `tun_ping_count=10` is reported as `THRESHOLD_STATISTICALLY_UNRESOLVED`; no statistical confidence is claimed without adequate samples.
 - Mass guard G1–G5 makes overall state `UNKNOWN`, downgrades affected negative direct-proxy verdicts to `UNKNOWN` (preserving `evidence_state` and guard reasons), and keeps `automatic_changes_allowed=false`. Guard is diagnostic only.
 
-Normative contracts for this implementation are the accepted WEM-02A documents (`MVP1-SPEC.md`, `HEALTH-CONTRACT.md`, `API-CONTRACT.md`, `TEST-MATRIX.md`).
+Normative contracts for this implementation are the accepted WEM-02A documents (`MVP1-SPEC.md`, `HEALTH-CONTRACT.md`, `API-CONTRACT.md`, `TEST-MATRIX.md`). WEM-04A architecture and regression records are in [docs/architecture-amendments.md](docs/architecture-amendments.md), [docs/fleet-compatibility.md](docs/fleet-compatibility.md), [docs/regression-backlog.md](docs/regression-backlog.md) and [docs/roadmap.md](docs/roadmap.md).
 
 ## Safety and limitations
 
@@ -110,3 +110,5 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/wem python3 -m unittest discover -s t
 ```
 
 Fixtures and tests are synthetic only (RFC 5737 addresses and `.invalid` hosts). Real owner reports/endpoints are never included.
+
+WEM-04A added extended regressions (R01–R23 diagnostic-core coverage, negative input validation) in `tests/test_regression_wem04.py`; current total including original 64 tests is 83, all PASS on Python 3.8.13. Missing timestamps map to `FRESHNESS_UNKNOWN`; future timestamps beyond 60 s skew map to `FRESHNESS_INVALID`; nanosecond ISO8601 fractions are accepted (truncated to microseconds on Python 3.8). `tun_ping_count=null` adds note `SAMPLE_SIZE_UNKNOWN`. Mihomo delay HTTP 404 is per-proxy `UNKNOWN` (`PROXY_NOT_FOUND`) without global `MIHOMO_API_ERROR` guard. Real monitoring, history storage, maintenance and production qualification are future stages only.
