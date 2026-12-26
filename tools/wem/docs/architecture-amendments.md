@@ -1,8 +1,13 @@
-# WEM Architecture Amendments (WEM-04A)
+# WEM Architecture Amendments (WEM-04A; updated by WEM-M2-02)
 
-Status: recorded future architecture; **MVP-1 remains mock-only** (`automatic_changes_allowed=false`).
-Labels used everywhere: `IMPLEMENTED`, `TESTED_MOCK`, `STATIC_ONLY`, `PLANNED`, `REQUIRES_RUNTIME_QUALIFICATION`.
-No production monitoring, storage engine, maintenance, rollback or deployment is implemented here.
+Status: implementation record. **MVP-2 `0.2.0-mvp2` implements passive monitoring and history
+(`MONITOR_ONLY`) but remains NOT PRODUCTION QUALIFIED.** `automatic_changes_allowed=false`.
+Labels used: `IMPLEMENTED`, `TESTED_MOCK`, `TESTED_LOCAL_SYNTHETIC`, `STATIC_ONLY`, `PLANNED`,
+`REQUIRES_RUNTIME_QUALIFICATION`, `REQUIRES_PRODUCTION_QUALIFICATION`.
+MVP-1 mock diagnostics are preserved; MVP-2 adds passive Mihomo API transport, SQLite history,
+metrics, generation tracking, monitor CLI and read-only status/history. No maintenance,
+endpoint replacement, reload, rollback, production deployment or real Mihomo call is
+implemented or authorized by this record. See `docs/mvp2-contracts.md` and M2-02 evidence.
 
 ## Amendment #1 — operational diagnostics (Mihomo + functional checks)
 
@@ -50,3 +55,23 @@ Future WEM must preserve private/public keys, reserved/account parameters, Amnez
 
 ### Future operating modes (NOT CLI commands in MVP-1)
 `MONITOR_ONLY`, `DRY_RUN`, `AUTO_MAINTENANCE`. MVP-1 keeps `automatic_changes_allowed=false`.
+
+## WEM-M2-02 implementation record (0.2.0-mvp2)
+
+- `MONITOR_ONLY` implemented: passive loopback HTTP (`GET /version`, `GET /proxies`; optional
+  targeted `GET /proxies/{name}`), SQLite WAL storage, dedup/conflicts, gaps, selected exit
+  and reserve observation, metrics windows 15m/1h/24h/7d, schema v2 CLI (`monitor once`,
+  `status --live`, `history --live`), human/JSON reports. Evidence level: local synthetic
+  loopback tests only (`TESTED_LOCAL_SYNTHETIC`); no real Mihomo/pilot runtime test.
+- Coordinator contract fixes C01–C05 applied and tested: state precedence (insufficient/stale/
+  unknown generation/API unavailable → `UNKNOWN`, never `FAILED` passively); generation token
+  is operator assertion (no automatic endpoint detection claim; persisted conservative
+  boundary cutoff; ambiguous reuse → `AMBIGUOUS_HISTORY`); main/extra series separate and no
+  raw URL storage; bounded retention 30 days across all operational tables, 0700/0600
+  permissions, no per-run VACUUM; configurable interval/retention and no hardcoded VPS paths.
+- `FUTURE_ROUTER_PORTABILITY` recorded (Keenetic/Netcraze/Entware/KAS/Go-port) as deferred
+  research only; no router deployment/code.
+- Still `PLANNED`/`REQUIRES_PRODUCTION_QUALIFICATION`: systemd units deployment, EE pilot,
+  real Mihomo runtime qualification, DIRECT-AWG and DIALER-WG qualification, DRY_RUN,
+  AUTO_MAINTENANCE, replacement planning/apply/rollback (MVP-3/MVP-4).
+

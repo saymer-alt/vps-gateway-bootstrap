@@ -1,150 +1,124 @@
-# WEM — WARP Endpoint Manager (MVP-1)
+# WEM — WARP Endpoint Manager (MVP-2, MONITOR_ONLY)
 
-Version: `0.1.0-mvp1` (single source `wem/__init__.py`; CLI `wem version` prints `wem 0.1.0-mvp1`).
+Version: `0.2.0-mvp2` (single source `wem/__init__.py`; CLI `wem version` prints `wem 0.2.0-mvp2`).
 License: MIT — see `LICENSE`.
 Release notes: [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
-**NOT PRODUCTION READY.** This is the autonomous, mock-only MVP-1 diagnostic tool approved for `tools/wem/` in the VPS gateway repository. It does not touch production VPS, Mihomo, Cloudflare, WARP accounts, or Scout.
+**NOT PRODUCTION QUALIFIED.** WEM `0.2.0-mvp2` is a passive read-only monitoring tool
+(`MONITOR_ONLY`) implemented for local/synthetic verification. It never changes Mihomo,
+never runs active health checks, never invokes Scout, never replaces endpoints and keeps
+`automatic_changes_allowed=false` everywhere. Production use requires separate OWNER GO and
+pilot qualification.
 
-## Purpose
+## Scope
 
-MVP-1 provides a small read-only diagnostic/inventory tool for explicitly allowlisted WARP endpoints in Mihomo:
+MVP-1 mock diagnostics are preserved unchanged in behavior:
+- strict JSON schema v1 config validation;
+- mock Mihomo fixture adapter;
+- synthetic WARP Scout v0.19.0 schema v1/NDJSON adapter (no Scout execution);
+- formal health states and G1–G5 mass guard;
+- human/JSON reports; exit codes 0/1/2/3/4.
 
-- strict JSON configuration validation;
-- mock Mihomo API inventory (`/version`, `/proxies`, `/proxies/{name}`, mock delay responses);
-- synthetic WARP Scout v0.19.0 JSON schema v1 parsing (normal CLI JSON and NDJSON stream);
-- formal health states `HEALTHY`, `SUSPECT`, `DEGRADED`, `FAILED`, `UNKNOWN`;
-- diagnostic mass-degradation guard (G1–G5);
-- human-readable and `--json` reports with `automatic_changes_allowed=false` always.
+MVP-2 adds passive live monitoring and SQLite history under an explicit schema v2:
+- Python stdlib `http.client` passive Mihomo client: loopback-only, no redirects, no
+  environment HTTP proxy, bounded connect/read/total timeouts, bounded response size,
+  strict JSON parsing, Bearer secret from a file reference or explicit `none`;
+- allowed requests only: `GET /version`, `GET /proxies`, optional targeted
+  `GET /proxies/{name}` fallback (no query); normal cycle = two requests;
+- SQLite storage (stdlib, WAL, schema version via `PRAGMA user_version`, dedup key,
+  conflict events, API failures, gaps, selection changes, bounded retention default 30 days);
+- history semantics: delay 0 = failed check (not packet loss), bounded 10-entry FIFO,
+  RFC3339 nanosecond timestamps normalized to UTC ns, `main` and `extra[url]` series stored
+  separately, no raw URL/query strings stored;
+- metrics: total/success/failed, success rate, mean/median successful delay, trailing
+  streaks, last success/failure, freshness, coverage, gaps, insufficient evidence,
+  selected exit and reserve state; windows 15m/1h/24h/7d (default 1h/24h);
+- endpoint generation tracking via explicit operator-controlled token; missing token =
+  `GENERATION_UNKNOWN`; ambiguous reuse = `AMBIGUOUS_HISTORY`; conservative boundary cutoff;
+- CLI commands `monitor once`, `status --live`, `history --live`; live mode requires both
+  schema v2 `mihomo.mode="passive"` and explicit `--live`; no automatic mock-to-live switch;
+- local tests: 125 tests total (83 MVP-1 + 42 MVP-2 synthetic/loopback tests) PASS on
+  Python 3.8.13; external dependencies: 0.
 
-No real network calls, HTTP requests, sockets, Scout execution, subprocesses, secret-file reads, Mihomo writes, reloads, YAML parsing, or automatic endpoint changes exist in MVP-1. Only synthetic fixtures and mock data are supported.
+## Limitations and generation caveat
 
-## Requirements
+- The passive Mihomo API does not expose endpoint identity (`server`/`port`). A generation
+  token is an **operator assertion**, not an independently confirmed endpoint fingerprint.
+  WEM cannot detect an endpoint change if the operator updates an endpoint without updating
+  the token. It never claims automatic endpoint-change detection.
+- No real Mihomo runtime qualification was run in M2-02; tests use a synthetic loopback
+  HTTP server. No production access, no real Scout, no WARP registration, no systemd
+  installation, no endpoint replacement and no reload exist in this release.
+- DIRECT-AWG and DIALER-WG remain profile definitions with passive monitoring only;
+  separate production qualification is required. AWG options are not assumed exposed by API.
+- Future router portability (`FUTURE_ROUTER_PORTABILITY`: Keenetic/Netcraze/Entware/KAS) is
+  a deferred architectural direction only; no router code/deployment exists.
+- Details: `docs/mvp2-contracts.md`, `docs/architecture-amendments.md`,
+  `docs/fleet-compatibility.md`, `docs/regression-backlog.md`, `docs/roadmap.md`.
 
-- Python 3.8+ (verified on Python 3.8.13); standard library only; no external Python dependencies; no installation required.
-- Run from the repository root without installing a package:
+## Requirements and quickstart
 
-```bash
-PYTHONPATH=tools/wem python3 -m wem --help
-```
-
-## Input formats
-
-- Configuration: strict JSON schema version 1 (`schema_version`, `mihomo`, `scout`, `allowlist`, `health_policy`, `mass_guard`).
-- Mihomo mock fixture: strict JSON schema version 1 (`version`, `proxies`, optional `global`, `proxy`, `delay`).
-- Scout input: synthetic v0.19.0 JSON schema v1 result document (`--scout-json`) or NDJSON stream ending with one `done` event (`--scout-stream-json`). No real Scout process is executed.
-- All examples/fixtures are synthetic (RFC 5737 addresses and `.invalid` hosts).
-
-## Release 0.1.0-mvp1 quickstart (from release archive)
-
-The release archive `wem-0.1.0-mvp1.tar.gz` is autonomous: it contains the `wem/` package, `examples/`, `docs/`, README, release notes and LICENSE; no full repository checkout, root, network or credentials are required. Unpack it and run from its `wem-0.1.0-mvp1/` directory:
-
-```bash
-tar -xzf wem-0.1.0-mvp1.tar.gz
-cd wem-0.1.0-mvp1
-python3 --version
-PYTHONPATH=. python3 -m wem --help
-PYTHONPATH=. python3 -m wem version
-PYTHONPATH=. python3 -m wem config validate --config examples/healthy_config.json --json
-PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json
-PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json --json
-PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/healthy_mihomo_fixture.json --scout-json examples/scout_healthy.json --scout-version 0.19.0 --scout-observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --json
-PYTHONPATH=. python3 -m wem status --config examples/healthy_config.json --mihomo-fixture examples/degraded_mihomo_fixture.json --json
-```
-
-Expected: help/version/config valid exit 0; healthy human/JSON status `HEALTHY` exit 0; Scout fixture accepted (`automatic_changes_allowed=false`); degraded fixture produces overall `UNKNOWN` with mass guard active and exit 3. The release archive excludes development tests; the full test suite lives in the repository and WEM-05A acceptance source snapshot.
-
-## CLI examples
+Python 3.8+ (verified 3.8.13), standard library only, no installation required:
 
 ```bash
 PYTHONPATH=tools/wem python3 -m wem --help
 PYTHONPATH=tools/wem python3 -m wem version
-PYTHONPATH=tools/wem python3 -m wem config validate --config wem.json --json
-PYTHONPATH=tools/wem python3 -m wem --config wem.json status --mihomo-fixture fixture.json --json
-PYTHONPATH=tools/wem python3 -m wem status --config wem.json --mihomo-fixture fixture.json \
-  --scout-json scout.json --scout-version 0.19.0 --scout-observed-at 2026-12-26T00:00:00+00:00
+PYTHONPATH=tools/wem python3 -m wem config validate --config tools/wem/examples/healthy_config.json --json
+PYTHONPATH=tools/wem python3 -m wem config validate --config tools/wem/examples/wem_config_v2.json --json
+# Existing MVP-1 mock status (unchanged):
+PYTHONPATH=tools/wem python3 -m wem status --config tools/wem/examples/healthy_config.json --mihomo-fixture tools/wem/examples/healthy_mihomo_fixture.json --json
+# Live passive mode requires schema v2 config + explicit --live (operator/deployment stage):
+PYTHONPATH=tools/wem python3 -m wem monitor once --config /etc/wem/wem.json --live --json
+PYTHONPATH=tools/wem python3 -m wem status --config /etc/wem/wem.json --live
+PYTHONPATH=tools/wem python3 -m wem history --config /etc/wem/wem.json --live --window 24h
+# Offline/test mock monitor mode (explicit; no sockets; synthetic fixture only):
+PYTHONPATH=tools/wem python3 -m wem monitor once --config /etc/wem/wem-mock.json --mock-fixture fixture.json --db /tmp/wem.sqlite3
 ```
 
-`--config` and `--json` may be placed before or after the leaf subcommand (`wem --config X status --json` and `wem status --config X --json` both work). `--scout-json` and `--scout-stream-json` are repeatable. `--mihomo-fixture` is a synthetic fixture file; no live Mihomo API is contacted.
+Synthetic schema v2 example: `examples/wem_config_v2.json`. Schema v1 examples remain valid
+for mock commands. Config validation never reads secret file contents.
 
-CLI usage: `wem [--config FILE] [--json] <command>`, commands `help`, `version`, `config validate --config FILE [--json]`, `status --config FILE --mihomo-fixture FILE [--scout-json FILE ...] [--scout-stream-json FILE ...] [--scout-version X.Y.Z] [--scout-observed-at ISO8601] [--json]`. No other commands exist in MVP-1.
+## CLI exit codes (`monitor once`)
 
-Exit codes:
+- `0` success (or `SKIPPED_OVERLAP`); `3` run stored but degradation/suspect/unknown detected
+  (observations stored; this is a normal diagnostic completion, not Monitor failure);
+- `4` API failure (unavailable/auth/version/malformed/oversized/timeout/redirect; exit 4,
+  no fabricated observations); `5` storage failure; `2` invalid config/usage/mode;
+  `1` unexpected internal error (sanitized).
+- `status --live` reads SQLite only and returns 0/3/2/5/1; `history --live` returns 0/2/5/1.
 
-- `0` — command success / overall `HEALTHY`;
-- `1` — unexpected internal error (sanitized, no traceback);
-- `2` — usage, configuration, or fixture input error (including unsupported `mihomo.mode=http`);
-- `3` — status report produced with overall `SUSPECT`, `DEGRADED`, or `UNKNOWN`;
-- `4` — status report produced with overall `FAILED`.
+For systemd later (not installed/implemented here): exit `0` and `3` are normal completion
+(diagnostic findings are captured in SQLite/report); `4`/`5`/`2` indicate API/storage/config
+failures; journald receives the exit status. systemd units are deployment-time operator work.
 
-## Synthetic configuration example
+## Input formats
 
-All values are synthetic (`.invalid` hosts are placeholders):
+- Configuration v1 (mock): `schema_version`, `mihomo` (`mode:"mock"`), `scout`, `allowlist`,
+  `health_policy`, `mass_guard`; strict unknown/duplicate/NaN/credentials/plaintext checks.
+- Configuration v2 (monitor): adds `instance_id`, `monitor`, `storage`; `mihomo.mode` is
+  `mock` or `passive`; loopback `api_base`; `secret_ref` `{"type":"file","path":...}` or
+  `{"type":"none"}`; allowlist entries require explicit `profile` (`DIRECT-WG`, `DIRECT-AWG`,
+  `DIALER-WG`) and optional `generation` token `[A-Za-z0-9._-]{1,64}`.
+- Mock Mihomo fixture: strict JSON schema version 1 envelopes (same as MVP-1) for mock status;
+  monitor mock mode consumes the same fixture envelopes through `MockMihomo` (no sockets).
+- Scout input: synthetic v0.19.0 JSON/NDJSON (unchanged; never invoked by Monitor).
 
-```json
-{
-  "schema_version": 1,
-  "mihomo": {
-    "mode": "mock",
-    "api_base": "http://127.0.0.1:9090",
-    "secret_ref": {"type": "file", "path": "/etc/wem/mihomo.secret"},
-    "api_timeout_ms": 2000,
-    "expected_version": "v1.19.36"
-  },
-  "scout": {"required_schema_version": 1, "expected_version": "0.19.0", "tun_ping_count": 10},
-  "allowlist": [
-    {"name": "WARP-WG-SYNTH-1", "transport": "wireguard", "path_kind": "direct"}
-  ],
-  "health_policy": {
-    "targets": [
-      {"url": "https://example.invalid/204", "expected_status": [204]},
-      {"url": "https://example.invalid/status", "expected_status": [200, 204]}
-    ],
-    "repeats": 3,
-    "request_timeout_ms": 3000,
-    "failed_confirmations": 3,
-    "degraded_loss_pct": 5,
-    "freshness_max_age_s": 21600
-  },
-  "mass_guard": {"min_managed_proxies": 2, "min_affected_proxies": 2}
-}
-```
+## Security summary
 
-Important config rules: unknown fields, duplicate JSON keys, `NaN`/`Infinity`, booleans-as-integers, credentials in URLs, and plaintext secrets are rejected. `mihomo.mode` must be `mock`; `http` is rejected with exit 2 before any network or secret read. `secret_ref` is validated as a file reference only and is not read in mock mode.
-
-## Health interpretation (summary)
-
-- Only `transport=wireguard` with `path_kind=direct` (without `amnezia-wg-option`) can receive `HEALTHY`/`FAILED` in MVP-1. Nested (`dialer-proxy`), DIRECT-AWG (`amnezia-wg-option`, reason `DIRECT_AWG_REQUIRES_QUALIFICATION`) and MASQUE entries are observation-only `UNKNOWN`.
-- `UNKNOWN` is never `FAILED`; missing data/absence is not a negative measurement.
-- Scout `working` is not automatically `HEALTHY`; active mock evidence is required for `HEALTHY`.
-- `HEALTHY` requires all configured mock active attempts to pass with a proxy snapshot `alive=true`, fresh valid data, no negative Scout signal, and no active mass guard.
-- External ICMP (`ping_ms`) is never proof of tunnel health; in-tunnel loss/torn/latency and active probes drive classification.
-- A stale positive Scout report cannot override a newer confirmed negative; duplicates are collapsed and never double-count sample evidence.
-- 5% loss at `tun_ping_count=10` is reported as `THRESHOLD_STATISTICALLY_UNRESOLVED`; no statistical confidence is claimed without adequate samples.
-- Mass guard G1–G5 makes overall state `UNKNOWN`, downgrades affected negative direct-proxy verdicts to `UNKNOWN` (preserving `evidence_state` and guard reasons), and keeps `automatic_changes_allowed=false`. Guard is diagnostic only.
-
-Normative contracts for this implementation are the accepted WEM-02A documents (`MVP1-SPEC.md`, `HEALTH-CONTRACT.md`, `API-CONTRACT.md`, `TEST-MATRIX.md`). WEM-04A architecture and regression records are in [docs/architecture-amendments.md](docs/architecture-amendments.md), [docs/fleet-compatibility.md](docs/fleet-compatibility.md), [docs/regression-backlog.md](docs/regression-backlog.md) and [docs/roadmap.md](docs/roadmap.md).
-
-## Safety and limitations
-
-- **Mock-only**: no real Mihomo API, no real Scout execution, no network/socket/subprocess calls in the WEM package.
-- No secret file reading in mock mode; no secrets/account data/Authorization headers in output or logs.
-- No Mihomo configuration parsing/editing, backup, reload, or automatic replacement in MVP-1.
-- No daemon, GUI, SQLite, plugins, updater, or YAML parser.
-- `HEALTHY` in MVP-1 means only that the synthetic/mock contract was satisfied; it is **not** production qualification.
-- **Scout limitations**: synthetic JSON/stream adapter only; no scan execution; version is supplied via `--scout-version`; timestamps via `--scout-observed-at` or file mtime; schema v1 lacks packet count/binary version/timestamp; `working` is discovery evidence, never automatic `HEALTHY`.
-- **Mihomo mock adapter limitations**: fixture JSON only; active delay is transport-level and requires snapshot `alive=true` to count as PASS; expected-status verification relies on fixture snapshot; HTTP history and `/version` are simulated; no real API/auth/network.
-- **Mass guard**: G1–G5 report-only; active guard makes overall `UNKNOWN`, downgrades affected negative direct verdicts to `UNKNOWN` preserving `evidence_state`, and `automatic_changes_allowed` remains `false`.
-- No Mihomo history analytics/storage, Monitor, Maintenance, UDP/DNS qualification, endpoint replacement, rollback or real Mihomo HTTP adapter exist in this release. See [RELEASE-NOTES.md](RELEASE-NOTES.md) and `docs/`.
+Run WEM as an unprivileged service user (`wem`) with `/opt/wem` read-only, `/etc/wem`
+config/secret `root:wem 0640`, `/var/lib/wem` state `0700`, DB/lock `0600`; loopback-only
+Mihomo API; never put secrets in CLI arguments, logs, DB, reports or exceptions. A Mihomo
+Bearer secret is not made read-only by WEM's method restrictions; it grants broader API
+rights and must be protected by loopback binding, file permissions, service isolation and
+systemd hardening (`docs/mvp2-contracts.md`). Ordinary monitoring does not require root.
 
 ## Tests
 
-Run from the repository root with Python 3.8+:
-
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/wem python3 -m unittest discover -s tools/wem/tests -v
+cd tools/wem && python3 -m unittest discover -s tests
 ```
 
-Fixtures and tests are synthetic only (RFC 5737 addresses and `.invalid` hosts). Real owner reports/endpoints are never included.
-
-WEM-04A added extended regressions (R01–R23 diagnostic-core coverage, negative input validation) in `tests/test_regression_wem04.py`; current total including original 64 tests is 83, all PASS on Python 3.8.13. Missing timestamps map to `FRESHNESS_UNKNOWN`; future timestamps beyond 60 s skew map to `FRESHNESS_INVALID`; nanosecond ISO8601 fractions are accepted (truncated to microseconds on Python 3.8). `tun_ping_count=null` adds note `SAMPLE_SIZE_UNKNOWN`. Mihomo delay HTTP 404 is per-proxy `UNKNOWN` (`PROXY_NOT_FOUND`) without global `MIHOMO_API_ERROR` guard. Real monitoring, history storage, maintenance and production qualification are future stages only.
+MVP-2 keeps all 83 MVP-1 tests and adds M2-T01…M2-T34 + coordinator findings C01–C05
+coverage using a synthetic loopback server at `127.0.0.1:0` and temporary SQLite files.
+No production API/Scout/WARP calls are made by tests. This release is NOT production
+qualified; production pilot requires separate OWNER GO and acceptance.

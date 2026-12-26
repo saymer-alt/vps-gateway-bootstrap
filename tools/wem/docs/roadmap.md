@@ -1,20 +1,41 @@
 # WEM Roadmap
 
-Status record (WEM-04A). MVP-1 is mock-only and NOT production ready. Nothing below is authorized for production except after separate OWNER GO.
+Status record (updated WEM-M2-02). **NOT PRODUCTION QUALIFIED.** Nothing below is authorized
+for production except after separate OWNER GO.
 
 ## Now — MVP-1 (implemented, mock-only)
-- Strict config validation, mock Mihomo inventory/delay, Scout v0.19.0 schema v1 parsing, health states, G1–G5 mass guard, JSON/human reports, `automatic_changes_allowed=false`.
-- Evidence: 64 original + 19 WEM-04A regression tests PASS on Python 3.8.13 (synthetic only).
-- Limitations: no real API/Scout/network, no history analytics/storage, no Monitor/Maintenance, no AWG/DIALER qualification, no config edits.
+- Strict config validation, mock Mihomo inventory/delay, Scout v0.19.0 schema v1 parsing,
+  health states, G1–G5 mass guard, JSON/human reports, `automatic_changes_allowed=false`.
+- Evidence: 83 tests PASS on Python 3.8.13 (synthetic only); preserved unchanged in MVP-2.
 
-## Next — MVP-2 (planned, not started)
-Passive read-only Monitor and history storage under the requirements in `architecture-amendments.md`; real Mihomo API adapter with strict fixtures/tests; history dedup, timestamp precision, check source, endpoint generation tracking, restart/gap detection; functional diagnostics; capability gaps from WEM-04A closed without weakening fail-closed rules.
+## Now — MVP-2 (implemented and locally verified, NOT production qualified)
+- `0.2.0-mvp2`: passive `MONITOR_ONLY` loopback HTTP client, SQLite history storage,
+  dedup/conflict/gap handling, metrics windows 15m/1h/24h/7d, explicit operator generation
+  tracking with `GENERATION_UNKNOWN`/`AMBIGUOUS_HISTORY`, selected exit/reserve observation,
+  schema v2 CLI (`monitor once`, `status --live`, `history --live`), human/JSON reports.
+- Evidence: 125 tests PASS on Python 3.8.13 (83 MVP-1 + 42 MVP-2 synthetic loopback/temp DB),
+  covering M2-T01…M2-T34 and coordinator corrections C01–C05. No real Mihomo API, Scout,
+  WARP registration, systemd install, deployment or production calls.
+- Limits: no runtime/production qualification; generation is an operator assertion (API does
+  not expose endpoint identity); no automatic endpoint-change detection; no maintenance.
 
-## Later — MVP-3 (planned)
-Qualification/dry-run, nested/dialer cascade diagnostics and upstream-vs-nested failure separation, overlapping Monitor/Maintenance guard, replacement planning and candidate comparison, `MONITOR_ONLY`/`DRY_RUN` operating modes.
+## Next — MVP-3 (planned; not started)
+Qualification/dry-run workflows, nested/dialer cascade diagnostics and upstream-vs-nested
+failure separation, replacement planning/candidate comparison, `DRY_RUN`; runtime
+qualification of passive monitor on an authorized laboratory/first-stage environment;
+systemd units are operator/deployment concerns prepared later, not implemented here.
 
 ## Final — MVP-4 (planned)
-`AUTO_MAINTENANCE` only after gates, two independent systemd timers, configuration invariants, endpoint-only managed changes, post-check and rollback, fleet rollout per `fleet-compatibility.md`.
+`AUTO_MAINTENANCE` only after gates, two independent systemd timers, configuration invariants,
+endpoint-only managed changes, post-check and rollback, fleet rollout per
+`fleet-compatibility.md`.
+
+## Deferred research — router portability
+`FUTURE_ROUTER_PORTABILITY`: Keenetic / Netcraze / Entware / KAS Web / Go-port / router
+deployment are deferred research directions only. No implementation, packaging or deployment.
+Core monitor logic keeps systemd-independent structure and configurable paths/intervals/
+retention; no hardcoded Linux VPS paths in core.
 
 ## Acceptance gates (current evidence level)
-See `fleet-compatibility.md`: MIHOMO_API_ADAPTER_PASS, HISTORY_DEDUPLICATION_PASS, ENDPOINT_GENERATION_TRACKING_PASS, FALSE_POSITIVE_PROTECTION_PASS, COMMON_FAILURE_GUARD_PASS, SCOUT_PRODUCTION_MISMATCH_PASS, PARTIAL_DEGRADATION_DETECTION_PASS, MONITOR_READ_ONLY_PASS, TRANSACTION_ROLLBACK_PASS, SECRET_REDACTION_PASS, DIRECT_AWG_QUALIFIED, DIALER_WG_QUALIFIED, MULTI_INSTANCE_ISOLATION_PASS. Levels are never promoted without runtime evidence.
+See `fleet-compatibility.md`: local synthetic evidence for adapter/dedup/generation/read-only/
+redaction/multi-instance now; production qualification remains false for all profiles.

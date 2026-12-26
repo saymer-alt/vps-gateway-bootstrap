@@ -1,37 +1,50 @@
 # WEM Regression Backlog (R01–R23)
 
-Scope: WEM-04A regression matrix. MVP-1 implements only diagnostic-core scenarios against synthetic fixtures. No fake PASS for missing components.
+Scope: preserved WEM-04A matrix updated by WEM-M2-02. Categories:
+`IMPLEMENTED_AND_TESTED` (synthetic/mock/local loopback), `PARTIALLY_SUPPORTED`,
+`DEFERRED_TO_MVP3` (qualification/dry-run/functional diagnostics), `DEFERRED_TO_MVP4`
+(maintenance/apply/rollback), `REQUIRES_PRODUCTION_QUALIFICATION`.
+All MVP-2 evidence is local synthetic/loopback tests only; no production PASS is claimed.
+M2-02 total tests: 125 PASS on Python 3.8.13 (83 MVP-1 + 42 MVP-2).
 
-Categories: `IMPLEMENTED_AND_TESTED` (mock diagnostic core), `PARTIALLY_SUPPORTED`, `DEFERRED_TO_MVP2` (history/monitor), `DEFERRED_TO_MVP3` (qualification/dry-run/functional diagnostics), `DEFERRED_TO_MVP4` (maintenance/apply/rollback), `REQUIRES_PRODUCTION_QUALIFICATION`.
-
-| ID | Scenario | Category | MVP-1 evidence / expected future behavior |
+| ID | Scenario | Category | Evidence / expected behavior |
 |---|---|---|---|
-| R01 | Scout PASS, Mihomo FAIL | IMPLEMENTED_AND_TESTED | Active all-FAIL yields `FAILED`/exit 4 even with fresh Scout 0%; active evidence overrides Scout positive. |
-| R02 | Scout PASS, repeat Scout FAIL | IMPLEMENTED_AND_TESTED | Fresh 0% -> 99% yields `DEGRADED` (`SCOUT_HIGH_LOSS`, `DEGRADATION_TREND`). |
-| R03 | Alive=true with high historical failure share | DEFERRED_TO_MVP2 | Needs Mihomo history analytics (success rate, streaks). MVP-1 does not compute history metrics. |
-| R04 | Alive=false after successful checks | IMPLEMENTED_AND_TESTED | Delay 200 + alive=false -> `UNVERIFIED`/`SUSPECT`, never HEALTHY/FAILED. |
-| R05 | Three WG simultaneously unstable | IMPLEMENTED_AND_TESTED | G3 active, all final `UNKNOWN`, evidence_state retained, overall UNKNOWN, exit 3. |
-| R06 | Re-reading one Mihomo history | DEFERRED_TO_MVP2 | Needs history storage/dedup. Scout duplicate collapse is implemented separately. |
-| R07 | Mihomo restart and old history disappearance | DEFERRED_TO_MVP2 | Needs history persistence, restart detection, observation gaps. |
-| R08 | API unavailable | IMPLEMENTED_AND_TESTED | Inventory/version API errors -> `UNKNOWN` + `MIHOMO_API_ERROR`; delay 404 is per-proxy `UNKNOWN` only. |
-| R09 | Stale measurements | IMPLEMENTED_AND_TESTED | Stale reports excluded; fresh evidence has priority; stale negative cannot downgrade fresh positive. |
-| R10 | Insufficient sample | IMPLEMENTED_AND_TESTED | `SAMPLE_SIZE_UNKNOWN` note when count null; `THRESHOLD_STATISTICALLY_UNRESOLVED`; 10% DEGRADED, 0% not HEALTHY. |
-| R11 | Endpoint change under same proxy name | PARTIALLY_SUPPORTED | Current endpoint resolved from snapshot; old-endpoint Scout data does not match (`SCOUT_NO_MATCH`). Endpoint generation tracking is `NOT_IMPLEMENTED` (MVP2). |
-| R12 | HTTP PASS while UDP/DNS broken | DEFERRED_TO_MVP2 | MVP-1 has no UDP/DNS functional tests; HTTP delay PASS is only transport-level + alive. |
-| R13 | New endpoint not better than old | DEFERRED_TO_MVP2 | Needs endpoint comparison/history; no replacement engine in MVP-1. |
-| R14 | No suitable replacement available | DEFERRED_TO_MVP2 | Needs candidate pool/qualification/planning. |
-| R15 | Failed replacement and rollback | DEFERRED_TO_MVP4 | No apply/transaction/rollback engine. |
-| R16 | Corrupted/interrupted history write | DEFERRED_TO_MVP2 | No history storage engine yet. |
-| R17 | Concurrent Monitor and Maintenance | DEFERRED_TO_MVP3 | Monitor/Maintenance not implemented; future locking/overlap guard required. |
-| R18 | Nested failure with healthy direct WG | PARTIALLY_SUPPORTED | Direct WG evaluated HEALTHY; nested/dialer UNKNOWN observation-only (`NESTED_PATH_OBSERVATION_ONLY`); overall UNKNOWN. Nested failure diagnosis deferred. |
-| R19 | DIRECT-AWG preserving options | PARTIALLY_SUPPORTED | `amnezia-wg-option` present -> observation-only `UNKNOWN` (`DIRECT_AWG_REQUIRES_QUALIFICATION`); fixture/options unchanged. Full AWG qualification `REQUIRES_PRODUCTION_QUALIFICATION`. |
-| R20 | DIALER-WG and upstream transport failure | PARTIALLY_SUPPORTED | Nested path UNKNOWN observation-only; distinguishing upstream vs nested failure deferred to MVP3; `DIALER_WG_QUALIFIED` requires runtime qualification. |
-| R21 | DIALER-WG direct Scout PASS, dialer path FAIL | PARTIALLY_SUPPORTED | Direct Scout for nested endpoint yields `SCOUT_PATH_NOT_APPLICABLE`; never HEALTHY; dialer path qualification deferred. |
-| R22 | Fail-closed and no permission to change | IMPLEMENTED_AND_TESTED | Invalid inputs exit 2 / UNKNOWN; every report `automatic_changes_allowed=false`; no config writes. |
-| R23 | Two independent WEM instances with different configs | IMPLEMENTED_AND_TESTED | Stateless invocations produce independent reports; no files created. Full multi-instance runtime isolation `STATIC_ONLY`. |
+| R01 | Scout PASS, Mihomo FAIL | IMPLEMENTED_AND_TESTED | MVP-1 active all-FAIL semantics preserved; Monitor never invokes Scout. |
+| R02 | Scout PASS, repeat Scout FAIL | IMPLEMENTED_AND_TESTED | MVP-1 trend rules preserved. |
+| R03 | Alive=true with high historical failure share | IMPLEMENTED_AND_TESTED (local synthetic) | MVP-2 history metrics + contradiction/threshold classification; M2-T23/T33/C01. |
+| R04 | Alive=false after successful checks | IMPLEMENTED_AND_TESTED | MVP-1 preserved; alive/history contradiction covered M2-T23. |
+| R05 | Three WG simultaneously unstable | IMPLEMENTED_AND_TESTED | MVP-1 G3 preserved; M2-T24 simultaneous degradation summary (no auto action). |
+| R06 | Re-reading one Mihomo history | IMPLEMENTED_AND_TESTED (local synthetic) | MVP-2 dedup UNIQUE obs_key; M2-T01 duplicate not double counted. |
+| R07 | Mihomo restart and old history disappearance | IMPLEMENTED_AND_TESTED (local synthetic) | MVP-2 keeps persisted history, records gap, no fabricated failures; M2-T06/T22. |
+| R08 | API unavailable | IMPLEMENTED_AND_TESTED | MVP-1 preserved; M2 live API failure mapping + exit 4, `UNKNOWN`, no fabricated observations; M2-T09/T10/T29/T32. |
+| R09 | Stale measurements | IMPLEMENTED_AND_TESTED | MVP-1 preserved; M2 freshness/stale → `UNKNOWN` precedence; M2-T06/T22/C01. |
+| R10 | Insufficient sample | IMPLEMENTED_AND_TESTED | MVP-1 preserved; M2 insufficient → `UNKNOWN` even with low rate; M2-C01. |
+| R11 | Endpoint change under same proxy name | PARTIALLY_SUPPORTED | MVP-2 explicit operator generation token, conservative boundary cutoff, `GENERATION_UNKNOWN`/`AMBIGUOUS_HISTORY`; BOUNDARY tested M2-T07/T08/C02. API does not expose endpoint identity: automatic detection is NOT possible/claimed. |
+| R12 | HTTP PASS while UDP/DNS broken | DEFERRED_TO_MVP3 | No UDP/DNS functional tests in passive MVP-2; not claimed. |
+| R13 | New endpoint not better than old | DEFERRED_TO_MVP3 | History source exists but endpoint comparison/replacement planning not implemented; not claimed. |
+| R14 | No suitable replacement available | DEFERRED_TO_MVP3 | Reserve observation only (M2-T25); candidate pool/replacement planning not implemented. |
+| R15 | Failed replacement and rollback | DEFERRED_TO_MVP4 | No apply/transaction/rollback engine; automatic changes disabled. |
+| R16 | Corrupted/interrupted history write | IMPLEMENTED_AND_TESTED (local synthetic) | SQLite transactions/WAL/quick_check/corruption fail-closed; M2-T17 interrupted transaction, M2-T19 retention, M2-T32 schema/corruption. |
+| R17 | Concurrent Monitor and Maintenance | PARTIALLY_SUPPORTED | Monitor overlap protected by flock + DB lock (M2-T18/T20); Maintenance does not exist yet; full R17 deferred to MVP3. |
+| R18 | Nested failure with healthy direct WG | PARTIALLY_SUPPORTED | DIALER-WG passive observation only; direct/nested qualification deferred; no Scout calls. |
+| R19 | DIRECT-AWG preserving options | PARTIALLY_SUPPORTED | Explicit profile config; AWG fields not assumed in API; passive monitoring only; separate production qualification required. |
+| R20 | DIALER-WG and upstream transport failure | PARTIALLY_SUPPORTED | Passive observation/profile validation only; separate qualification; no nested diagnosis in MVP-2. |
+| R21 | DIALER-WG direct Scout PASS, dialer path FAIL | PARTIALLY_SUPPORTED | Monitor never invokes Scout; nested qualification deferred. |
+| R22 | Fail-closed and no permission to change | IMPLEMENTED_AND_TESTED | MVP-1 preserved; M2 reports `automatic_changes_allowed=false`; method/path allowlist and absence of mutation checks M2-T26/T27. |
+| R23 | Two independent WEM instances with different configs | IMPLEMENTED_AND_TESTED (local synthetic) | Stateless MVP-1 preserved; M2 per-instance DB/lock/config isolation tested M2-T21. |
+
+## Test locations in M2-02
+- `tests/test_mvp2_history_storage.py` — T01–T08, T16, T17, T19, T22, T23, T33, C01–C05.
+- `tests/test_mvp2_transport.py` — T09–T15, T18, T20, T21, T24–T32.
+- `tests/test_mvp2_config_cli.py` — schema v2/config/CLI/report contract, T30/T31/T34, C05.
+- Existing MVP-1 files preserved: `test_cli.py` (version assertions updated to 0.2.0-mvp2),
+  `test_safety.py` (single designated `http_client.py` network-import allowlist; all other
+  modules remain network-free), `test_config.py`, `test_health.py`, `test_scout.py`,
+  `test_regression_wem04.py`.
 
 ## Deferred acceptance structure
-- MVP2: passive Monitor, Mihomo API adapter (read-only), history storage/dedup/generation tracking/restart/gaps, functional diagnostics, endpoint comparison/candidate pool.
-- MVP3: qualification and dry-run, nested/cascade functional diagnostics, Monitor/Maintenance overlap protection, update plans.
+- MVP3: qualification/dry-run, nested/cascade functional diagnostics, Monitor/Maintenance
+  overlap completion, replacement planning/candidate comparison, UDP/DNS qualification.
 - MVP4: permitted automatic maintenance, transactional apply/post-check/rollback.
-- Production qualification for EE, DIRECT-AWG and DIALER-WG requires OWNER GO and runtime evidence.
+- Production qualification for EE, DIRECT-AWG and DIALER-WG requires OWNER GO and runtime
+  evidence; no production tests were performed in M2-02.
