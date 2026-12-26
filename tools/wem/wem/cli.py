@@ -1,4 +1,4 @@
-"""Command-line interface for WEM MVP-1 (mock-only diagnostics)."""
+"""Command-line interface for WEM 0.2.0-mvp2 (MVP-1 mock + MVP-2 passive MONITOR_ONLY)."""
 import argparse
 import json
 import sys
@@ -9,14 +9,25 @@ from . import __version__
 from .config import ConfigError, load_config
 from .health import evaluate
 from .mihomo_mock import MockMihomo
-from .models import EXIT_ATTENTION, EXIT_FAILED, EXIT_INTERNAL, EXIT_OK, EXIT_USAGE, FixtureError
+from .models import (
+    EXIT_ATTENTION,
+    EXIT_FAILED,
+    EXIT_INTERNAL,
+    EXIT_OK,
+    EXIT_STORAGE,
+    EXIT_USAGE,
+    FixtureError,
+    StorageError,
+)
+from .monitor import run_monitor_once
 from .redact import redact_text
-from .report import render_human, render_json
+from .report import render_human, render_json, render_json as render_legacy_json
+from .report_v2 import render_history_human, render_json as render_v2_json, render_monitor_human, render_status_human
 from .scout_adapter import parse_scout_inputs
+from .status_live import build_history_report, build_status_report
 
 
 def _add_common_overrides(parser: argparse.ArgumentParser) -> None:
-    # SUPPRESS lets root-level options and subcommand-level options both work.
     parser.add_argument("--config", dest="config", default=argparse.SUPPRESS, help="JSON configuration file")
     parser.add_argument("--json", dest="json", action="store_true", default=argparse.SUPPRESS, help="machine-readable JSON output")
 
@@ -24,7 +35,7 @@ def _add_common_overrides(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wem",
-        description="WEM MVP-1 mock-only WARP endpoint diagnostics (NOT PRODUCTION READY)",
+        description="WEM endpoint diagnostics (MVP-1 mock) and passive Mihomo monitor (MVP-2 MONITOR_ONLY; NOT PRODUCTION QUALIFIED)",
     )
     parser.add_argument("--config", dest="config", default=None, help="JSON configuration file")
     parser.add_argument("--json", dest="json", action="store_true", default=False, help="machine-readable JSON output")
@@ -41,18 +52,43 @@ def build_parser() -> argparse.ArgumentParser:
     validate_p = config_sub.add_parser("validate", help="validate JSON configuration")
     _add_common_overrides(validate_p)
 
-    status_p = sub.add_parser("status", help="build read-only status from mock Mihomo fixture and synthetic Scout input")
+    status_p = sub.add_parser("status", help="build read-only status from mock fixture or passive SQLite state")
     _add_common_overrides(status_p)
-    status_p.add_argument("--mihomo-fixture", dest="mihomo_fixture", required=True, help="synthetic Mihomo API fixture JSON")
+    status_p.add_argument("--mihomo-fixture", dest="mihomo_fixture", default=None, help="synthetic Mihomo API fixture JSON")
     status_p.add_argument("--scout-json", dest="scout_json", action="append", default=[], help="synthetic Scout result JSON (repeatable)")
     status_p.add_argument("--scout-stream-json", dest="scout_stream_json", action="append", default=[], help="synthetic Scout NDJSON stream (repeatable)")
     status_p.add_argument("--scout-version", dest="scout_version", default=None, help="synthetic/future Scout binary version (e.g. 0.19.0)")
     status_p.add_argument("--scout-observed-at", dest="scout_observed_at", default=None, help="ISO8601 observation timestamp with timezone")
+    status_p.add_argument("--live", dest="live", action="store_true", default=False, help="read local SQLite monitor state (no network)")
+    status_p.add_argument("--window", dest="window", default=None, help="history window: 15m, 1h, 24h or 7d")
+
+    monitor_p = sub.add_parser("monitor", help="passive Mihomo monitoring commands (MONITOR_ONLY)")
+    monitor_sub = monitor_p.add_subparsers(dest="monitor_command")
+    once_p = monitor_sub.add_parser("once", help="run one passive monitoring cycle")
+    _add_common_overrides(once_p)
+    once_p.add_argument("--live", dest="live", action="store_true", default=False, help="explicit live passive cycle over loopback API")
+    once_p.add_argument("--mock-fixture", dest="mock_fixture", default=None, help="explicit synthetic fixture transport (no sockets)")
+    once_p.add_argument("--db", dest="db", default=None, help="explicit SQLite path override for mock-fixture mode")
+
+    history_p = sub.add_parser("history", help="read stored history from local SQLite database (no network)")
+    _add_common_overrides(history_p)
+    history_p.add_argument("--live", dest="live", action="store_true", default=False, help="explicit live read of stored local history")
+    history_p.add_argument("--proxy", dest="proxy", default=None, help="allowlisted proxy name")
+    history_p.add_argument("--window", dest="window", default=None, help="history window: 15m, 1h, 24h or 7d")
+    history_p.add_argument("--limit", dest="limit", type=int, default=100, help="maximum recent observations to show")
     return parser
 
 
 def _error_text(code: str, message: str) -> str:
     return "error: %s: %s" % (code, redact_text(message or code))
+
+
+def _emit_usage_error(code: str, message: str, json_out: bool) -> int:
+    if json_out:
+        print(json.dumps({"valid": False, "errors": [{"code": code, "message": redact_text(message)}]}, sort_keys=True))
+    else:
+        print(_error_text(code, message), file=sys.stderr)
+    return EXIT_USAGE
 
 
 def run(argv: Optional[List[str]] = None) -> int:
@@ -82,20 +118,11 @@ def run(argv: Optional[List[str]] = None) -> int:
         config_path = getattr(args, "config", None)
         json_out = bool(getattr(args, "json", False))
         if not config_path:
-            if json_out:
-                print(json.dumps({"valid": False, "errors": [{"code": "CONFIG_REQUIRED", "message": "--config is required"}]}, sort_keys=True))
-            else:
-                print(_error_text("CONFIG_REQUIRED", "--config is required"), file=sys.stderr)
-            return EXIT_USAGE
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
         try:
             config = load_config(config_path)
         except ConfigError as exc:
-            msg = redact_text(exc.message)
-            if json_out:
-                print(json.dumps({"valid": False, "errors": [{"code": exc.code, "message": msg}]}, sort_keys=True))
-            else:
-                print(_error_text(exc.code, msg), file=sys.stderr)
-            return EXIT_USAGE
+            return _emit_usage_error(exc.code, exc.message, json_out)
         if json_out:
             print(json.dumps({"valid": True, "errors": [], "schema_version": config.schema_version}, sort_keys=True))
         else:
@@ -104,12 +131,31 @@ def run(argv: Optional[List[str]] = None) -> int:
     if command == "status":
         config_path = getattr(args, "config", None)
         json_out = bool(getattr(args, "json", False))
+        live = bool(getattr(args, "live", False))
+        fixture = getattr(args, "mihomo_fixture", None)
         if not config_path:
-            print(_error_text("CONFIG_REQUIRED", "--config is required"), file=sys.stderr)
-            return EXIT_USAGE
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
+        if live:
+            if fixture or getattr(args, "scout_json", []) or getattr(args, "scout_stream_json", []):
+                return _emit_usage_error("CONFIG_MODE_CONFLICT", "live status cannot be combined with mock fixture or Scout inputs", json_out)
+            try:
+                config = load_config(config_path)
+                report = build_status_report(config, window=getattr(args, "window", None))
+            except ConfigError as exc:
+                return _emit_usage_error(exc.code, exc.message, json_out)
+            except StorageError as exc:
+                print(_error_text(exc.code, exc.message), file=sys.stderr)
+                return EXIT_STORAGE
+            except Exception:
+                print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
+                return EXIT_INTERNAL
+            print(render_v2_json(report) if json_out else render_status_human(report))
+            return int(report.get("exit_code", EXIT_ATTENTION))
+        if not fixture:
+            return _emit_usage_error("MIHOMO_FIXTURE_REQUIRED", "--mihomo-fixture is required in mock mode", json_out)
         try:
             config = load_config(config_path)
-            mock = MockMihomo(args.mihomo_fixture)
+            mock = MockMihomo(fixture)
             now = datetime.now(timezone.utc)
             scout_context = parse_scout_inputs(
                 getattr(args, "scout_json", []) or [],
@@ -124,11 +170,10 @@ def run(argv: Optional[List[str]] = None) -> int:
             print(_error_text(exc.code, exc.message), file=sys.stderr)
             return EXIT_USAGE
         except Exception:
-            # Never emit a traceback or raw input content.
             print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
             return EXIT_INTERNAL
         if json_out:
-            print(render_json(report))
+            print(render_legacy_json(report))
         else:
             print(render_human(report))
         overall = report.get("overall_state")
@@ -137,6 +182,57 @@ def run(argv: Optional[List[str]] = None) -> int:
         if overall == "FAILED":
             return EXIT_FAILED
         return EXIT_ATTENTION
+    if command == "monitor":
+        if getattr(args, "monitor_command", None) != "once":
+            parser.print_help(sys.stderr)
+            return EXIT_USAGE
+        config_path = getattr(args, "config", None)
+        json_out = bool(getattr(args, "json", False))
+        if not config_path:
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
+        live = bool(getattr(args, "live", False))
+        mock_fixture = getattr(args, "mock_fixture", None)
+        db_override = getattr(args, "db", None)
+        if live and db_override:
+            return _emit_usage_error("CONFIG_MODE_CONFLICT", "--db override is only allowed with --mock-fixture", json_out)
+        try:
+            config = load_config(config_path)
+            result = run_monitor_once(config, live=live, mock_fixture=mock_fixture, db_override=db_override)
+        except (ConfigError, FixtureError) as exc:
+            return _emit_usage_error(exc.code, exc.message, json_out)
+        except StorageError as exc:
+            print(_error_text(exc.code, exc.message), file=sys.stderr)
+            return EXIT_STORAGE
+        except Exception:
+            print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
+            return EXIT_INTERNAL
+        print(render_v2_json(result) if json_out else render_monitor_human(result))
+        return int(result.get("exit_code", EXIT_ATTENTION))
+    if command == "history":
+        config_path = getattr(args, "config", None)
+        json_out = bool(getattr(args, "json", False))
+        if not config_path:
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
+        if not bool(getattr(args, "live", False)):
+            return _emit_usage_error("LIVE_MODE_REQUIRED", "history requires explicit --live", json_out)
+        try:
+            config = load_config(config_path)
+            report = build_history_report(
+                config,
+                proxy=getattr(args, "proxy", None),
+                window=getattr(args, "window", None),
+                limit=getattr(args, "limit", 100),
+            )
+        except ConfigError as exc:
+            return _emit_usage_error(exc.code, exc.message, json_out)
+        except StorageError as exc:
+            print(_error_text(exc.code, exc.message), file=sys.stderr)
+            return EXIT_STORAGE
+        except Exception:
+            print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
+            return EXIT_INTERNAL
+        print(render_v2_json(report) if json_out else render_history_human(report))
+        return EXIT_OK
     parser.print_help(sys.stderr)
     return EXIT_USAGE
 

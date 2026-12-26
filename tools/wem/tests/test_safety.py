@@ -22,20 +22,26 @@ class SafetyTripwireTests(unittest.TestCase):
     def test_no_network_or_subprocess_imports_or_calls(self):
         forbidden_modules = {"socket", "http", "subprocess", "requests", "ssl", "ftplib", "smtplib"}
         forbidden_calls = {"system", "popen", "spawn", "execv", "execl", "eval", "exec"}
+        # MVP-2 adds exactly one designated live transport module. Network imports are
+        # allowed only there; all other production modules remain socket/network-free.
+        network_allowed_files = {"http_client.py"}
         for path in self._py_files():
+            allowed = os.path.basename(path) in network_allowed_files
             with open(path, "r", encoding="utf-8") as fh:
                 tree = ast.parse(fh.read(), filename=path)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        self.assertNotIn(top, forbidden_modules, path)
+                        if not (allowed and top == "http"):
+                            self.assertNotIn(top, forbidden_modules, path)
                         if top == "urllib":
                             self.assertEqual(alias.name, "urllib.parse", path)
                 elif isinstance(node, ast.ImportFrom):
                     mod = node.module or ""
                     top = mod.split(".")[0]
-                    self.assertNotIn(top, forbidden_modules, path)
+                    if not (allowed and top == "http"):
+                        self.assertNotIn(top, forbidden_modules, path)
                     if top == "urllib":
                         self.assertEqual(mod, "urllib.parse", path)
                 elif isinstance(node, ast.Call):

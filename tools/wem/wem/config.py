@@ -1,4 +1,4 @@
-"""Strict JSON configuration loading/validation for WEM MVP-1."""
+"""Strict JSON configuration loading/validation for WEM (schema v1 mock, schema v2 monitor)."""
 import json
 import math
 import os
@@ -9,6 +9,11 @@ from urllib.parse import urlparse
 
 from .models import ConfigError
 from .redact import safe_label
+
+WINDOWS = ("15m", "1h", "24h", "7d")
+PROFILES = ("DIRECT-WG", "DIRECT-AWG", "DIALER-WG")
+SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 
 
 class _DuplicateKeyError(Exception):
@@ -79,6 +84,19 @@ def _expect_object(value: Any, required: List[str], code: str, name: str, allow_
     return value
 
 
+def _expect_allowed(value: Any, required: List[str], allowed: List[str], code: str, name: str) -> Dict[str, Any]:
+    if type(value) is not dict:
+        raise ConfigError(code, name + " must be an object")
+    keys = set(value.keys())
+    missing = [k for k in required if k not in value]
+    if missing:
+        raise ConfigError("CONFIG_MISSING_FIELD", name + " missing field(s): " + ", ".join(sorted(missing)))
+    unknown = sorted(keys - set(allowed))
+    if unknown:
+        raise ConfigError("CONFIG_UNKNOWN_FIELD", name + " unknown field(s): " + ", ".join(unknown))
+    return value
+
+
 def _expect_int(value: Any, low: int, high: int, code: str, name: str) -> int:
     if not _is_int(value):
         raise ConfigError("CONFIG_TYPE", name + " must be an integer")
@@ -103,6 +121,32 @@ def _validate_url(value: Any, name: str) -> str:
         _ = parsed.port
     except ValueError as exc:
         raise ConfigError("CONFIG_INVALID_URL", name + " has an invalid port") from exc
+    return value
+
+
+def _validate_loopback_api_base(value: Any, name: str) -> str:
+    if not _is_str(value) or not value:
+        raise ConfigError("CONFIG_TYPE", name + " must be a non-empty string")
+    if any(ch.isspace() for ch in value):
+        raise ConfigError("CONFIG_INVALID_URL", name + " must not contain whitespace")
+    parsed = urlparse(value)
+    if parsed.scheme != "http":
+        raise ConfigError("CONFIG_API_DESTINATION_NOT_ALLOWED", name + " must use http on loopback")
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError("CONFIG_URL_CREDENTIALS", name + " must not contain credentials")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise ConfigError("CONFIG_API_DESTINATION_NOT_ALLOWED", name + " must not contain query/fragment")
+    if parsed.path not in ("", "/"):
+        raise ConfigError("CONFIG_API_DESTINATION_NOT_ALLOWED", name + " must not contain a path")
+    host = (parsed.hostname or "").lower()
+    if host not in LOOPBACK_HOSTS:
+        raise ConfigError("CONFIG_API_DESTINATION_NOT_ALLOWED", name + " must point to loopback")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ConfigError("CONFIG_INVALID_URL", name + " has an invalid port") from exc
+    if port is None or port < 1 or port > 65535:
+        raise ConfigError("CONFIG_INVALID_URL", name + " must include an explicit valid port")
     return value
 
 
@@ -133,6 +177,8 @@ class AllowlistEntry:
     name: str
     transport: str
     path_kind: str
+    profile: Optional[str] = None
+    generation: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +189,7 @@ class MihomoConfig:
     secret_ref_path: str
     api_timeout_ms: int
     expected_version: str
+    max_response_bytes: int = 1048576
 
 
 @dataclass(frozen=True)
@@ -154,6 +201,26 @@ class ScoutConfig:
 
 
 @dataclass(frozen=True)
+class MonitorConfig:
+    interval_seconds: int = 30
+    default_window: str = "24h"
+    short_window: str = "1h"
+    min_samples: int = 5
+    stale_after_s: int = 120
+    gap_threshold_s: int = 90
+    suspect_success_pct: float = 90.0
+    degraded_success_pct: float = 70.0
+    retention_days: int = 30
+    exit_group: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    db_path: str = ""
+    lock_path: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     schema_version: int
     mihomo: MihomoConfig
@@ -161,46 +228,76 @@ class Config:
     allowlist: Tuple[AllowlistEntry, ...]
     health_policy: HealthPolicy
     mass_guard: MassGuardConfig
+    instance_id: Optional[str] = None
+    monitor: Optional[MonitorConfig] = None
+    storage: Optional[StorageConfig] = None
 
 
-def validate_config_data(data: Any) -> Config:
-    _expect_object(
-        data,
-        ["schema_version", "mihomo", "scout", "allowlist", "health_policy", "mass_guard"],
-        "CONFIG_INVALID",
-        "config",
-    )
-    if not _is_int(data["schema_version"]) or data["schema_version"] != 1:
-        raise ConfigError("CONFIG_SCHEMA_VERSION", "schema_version must be 1")
-
-    m = _expect_object(
-        data["mihomo"],
-        ["mode", "api_base", "secret_ref", "api_timeout_ms", "expected_version"],
-        "CONFIG_INVALID",
-        "mihomo",
-    )
-    mode = m["mode"]
-    if not _is_str(mode):
-        raise ConfigError("CONFIG_TYPE", "mihomo.mode must be a string")
-    if mode == "http":
-        raise ConfigError("CONFIG_UNSUPPORTED_MODE", "mihomo.mode=http is not supported in MVP-1 (mock only)")
-    if mode != "mock":
-        raise ConfigError("CONFIG_UNSUPPORTED_MODE", "mihomo.mode must be mock in MVP-1")
-    api_base = _validate_url(m["api_base"], "mihomo.api_base")
-    secret_ref = _expect_object(m["secret_ref"], ["type", "path"], "CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref")
-    if secret_ref["type"] != "file":
+def _parse_secret_ref(secret_ref: Any, allow_none: bool) -> Tuple[str, str]:
+    if type(secret_ref) is not dict:
+        raise ConfigError("CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref must be an object")
+    ref_type = secret_ref.get("type")
+    if allow_none and ref_type == "none":
+        unknown = sorted(set(secret_ref.keys()) - {"type"})
+        if unknown:
+            raise ConfigError("CONFIG_UNKNOWN_FIELD", "mihomo.secret_ref unknown field(s): " + ", ".join(unknown))
+        return ("none", "")
+    if ref_type != "file":
         raise ConfigError("CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref.type must be file")
-    secret_path = secret_ref["path"]
+    obj = _expect_object(secret_ref, ["type", "path"], "CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref")
+    secret_path = obj["path"]
     if not _is_str(secret_path) or not secret_path or not os.path.isabs(secret_path):
         raise ConfigError("CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref.path must be an absolute file path")
     if any(ch in secret_path for ch in ("\n", "\r", "\x00")):
         raise ConfigError("CONFIG_SECRET_REF_INVALID", "mihomo.secret_ref.path is invalid")
+    return ("file", secret_path)
+
+
+def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_passive: bool) -> Tuple[MihomoConfig, ScoutConfig, Tuple[AllowlistEntry, ...], HealthPolicy, MassGuardConfig, Optional[MonitorConfig], Optional[StorageConfig], Optional[str]]:
+    # Mihomo section.
+    if allow_passive:
+        m = _expect_allowed(
+            data["mihomo"],
+            ["mode", "api_base", "secret_ref", "api_timeout_ms", "expected_version"],
+            ["mode", "api_base", "secret_ref", "api_timeout_ms", "expected_version", "max_response_bytes"],
+            "CONFIG_INVALID",
+            "mihomo",
+        )
+    else:
+        m = _expect_object(
+            data["mihomo"],
+            ["mode", "api_base", "secret_ref", "api_timeout_ms", "expected_version"],
+            "CONFIG_INVALID",
+            "mihomo",
+        )
+    mode = m["mode"]
+    if not _is_str(mode):
+        raise ConfigError("CONFIG_TYPE", "mihomo.mode must be a string")
+    if mode == "http":
+        raise ConfigError("CONFIG_UNSUPPORTED_MODE", "mihomo.mode=http is not supported (passive or mock only)")
+    if allow_passive:
+        if mode not in ("mock", "passive"):
+            raise ConfigError("CONFIG_UNSUPPORTED_MODE", "mihomo.mode must be mock or passive")
+        api_base = _validate_loopback_api_base(m["api_base"], "mihomo.api_base")
+        secret_type, secret_path = _parse_secret_ref(m["secret_ref"], allow_none=True)
+        max_bytes = 1048576
+        if "max_response_bytes" in m:
+            max_bytes = _expect_int(m["max_response_bytes"], 65536, 8388608, "CONFIG_VALUE", "mihomo.max_response_bytes")
+    else:
+        if mode != "mock":
+            raise ConfigError("CONFIG_UNSUPPORTED_MODE", "mihomo.mode must be mock in schema v1")
+        api_base = _validate_url(m["api_base"], "mihomo.api_base")
+        secret_type, secret_path = _parse_secret_ref(m["secret_ref"], allow_none=False)
+        max_bytes = 1048576
     api_timeout = _expect_int(m["api_timeout_ms"], 100, 60000, "CONFIG_VALUE", "mihomo.api_timeout_ms")
+    if allow_passive and api_timeout > 10000:
+        raise ConfigError("CONFIG_VALUE", "mihomo.api_timeout_ms must be 100..10000 in schema v2")
     expected_version = m["expected_version"]
     if not _is_str(expected_version) or not expected_version:
         raise ConfigError("CONFIG_TYPE", "mihomo.expected_version must be a non-empty string")
-    mihomo = MihomoConfig(mode, api_base, secret_ref["type"], secret_path, api_timeout, expected_version)
+    mihomo = MihomoConfig(mode, api_base, secret_type, secret_path, api_timeout, expected_version, max_bytes)
 
+    # Scout section.
     s = _expect_object(data["scout"], ["required_schema_version", "expected_version", "tun_ping_count"], "CONFIG_INVALID", "scout")
     if not _is_int(s["required_schema_version"]) or s["required_schema_version"] != 1:
         raise ConfigError("CONFIG_SCHEMA_VERSION", "scout.required_schema_version must be 1")
@@ -215,13 +312,23 @@ def validate_config_data(data: Any) -> Config:
             raise ConfigError("CONFIG_VALUE", "scout.tun_ping_count must be null or an integer >= 5")
     scout = ScoutConfig(s["required_schema_version"], sver, tpc)
 
+    # Allowlist.
     allow_raw = data["allowlist"]
     if type(allow_raw) is not list or not allow_raw:
         raise ConfigError("CONFIG_ALLOWLIST_INVALID", "allowlist must be a non-empty array")
     allow: List[AllowlistEntry] = []
     seen_names = set()
     for idx, item in enumerate(allow_raw):
-        obj = _expect_object(item, ["name", "transport", "path_kind"], "CONFIG_ALLOWLIST_INVALID", "allowlist[%d]" % idx)
+        if allow_passive:
+            obj = _expect_allowed(
+                item,
+                ["name", "transport", "path_kind", "profile"],
+                ["name", "transport", "path_kind", "profile", "generation"],
+                "CONFIG_ALLOWLIST_INVALID",
+                "allowlist[%d]" % idx,
+            )
+        else:
+            obj = _expect_object(item, ["name", "transport", "path_kind"], "CONFIG_ALLOWLIST_INVALID", "allowlist[%d]" % idx)
         name = obj["name"]
         if not _is_str(name) or not name.strip():
             raise ConfigError("CONFIG_ALLOWLIST_INVALID", "allowlist name must be non-empty")
@@ -238,8 +345,25 @@ def validate_config_data(data: Any) -> Config:
             raise ConfigError("CONFIG_ALLOWLIST_INVALID", "wireguard path_kind must be direct or nested")
         if transport == "masque" and path_kind != "masque":
             raise ConfigError("CONFIG_ALLOWLIST_INVALID", "masque path_kind must be masque")
-        allow.append(AllowlistEntry(name, transport, path_kind))
+        profile = None
+        generation = None
+        if allow_passive:
+            profile = obj["profile"]
+            if profile not in PROFILES:
+                raise ConfigError("CONFIG_ALLOWLIST_INVALID", "invalid profile")
+            if profile in ("DIRECT-WG", "DIRECT-AWG"):
+                if transport != "wireguard" or path_kind != "direct":
+                    raise ConfigError("CONFIG_ALLOWLIST_INVALID", profile + " requires wireguard/direct")
+            elif profile == "DIALER-WG":
+                if transport != "wireguard" or path_kind != "nested":
+                    raise ConfigError("CONFIG_ALLOWLIST_INVALID", "DIALER-WG requires wireguard/nested")
+            if "generation" in obj and obj["generation"] is not None:
+                generation = obj["generation"]
+                if not _is_str(generation) or not SAFE_TOKEN_RE.match(generation):
+                    raise ConfigError("CONFIG_ALLOWLIST_INVALID", "generation must match [A-Za-z0-9._-]{1,64}")
+        allow.append(AllowlistEntry(name, transport, path_kind, profile, generation))
 
+    # Health policy.
     hp = _expect_object(
         data["health_policy"],
         ["targets", "repeats", "request_timeout_ms", "failed_confirmations", "degraded_loss_pct", "freshness_max_age_s"],
@@ -284,7 +408,83 @@ def validate_config_data(data: Any) -> Config:
     mass_guard = MassGuardConfig(min_managed, min_affected)
 
     scout = ScoutConfig(scout.required_schema_version, scout.expected_version, scout.tun_ping_count, health.freshness_max_age_s)
-    return Config(1, mihomo, scout, tuple(allow), health, mass_guard)
+
+    monitor = None
+    storage = None
+    instance_id = None
+    if allow_passive:
+        instance_id = data["instance_id"]
+        if not _is_str(instance_id) or not SAFE_TOKEN_RE.match(instance_id):
+            raise ConfigError("CONFIG_VALUE", "instance_id must match [A-Za-z0-9._-]{1,64}")
+        mo = _expect_allowed(
+            data["monitor"],
+            [],
+            ["interval_seconds", "default_window", "short_window", "min_samples", "stale_after_s",
+             "gap_threshold_s", "suspect_success_pct", "degraded_success_pct", "retention_days", "exit_group"],
+            "CONFIG_INVALID",
+            "monitor",
+        )
+        interval = _expect_int(mo.get("interval_seconds", 30), 10, 300, "CONFIG_VALUE", "monitor.interval_seconds")
+        default_window = mo.get("default_window", "24h")
+        short_window = mo.get("short_window", "1h")
+        if default_window not in WINDOWS:
+            raise ConfigError("CONFIG_VALUE", "monitor.default_window is invalid")
+        if short_window not in WINDOWS:
+            raise ConfigError("CONFIG_VALUE", "monitor.short_window is invalid")
+        min_samples = _expect_int(mo.get("min_samples", 5), 1, 100, "CONFIG_VALUE", "monitor.min_samples")
+        stale_after = _expect_int(mo.get("stale_after_s", 120), 1, 86400, "CONFIG_VALUE", "monitor.stale_after_s")
+        gap_threshold = _expect_int(mo.get("gap_threshold_s", 90), 1, 86400, "CONFIG_VALUE", "monitor.gap_threshold_s")
+        suspect_pct = mo.get("suspect_success_pct", 90)
+        degraded_pct = mo.get("degraded_success_pct", 70)
+        if not _is_number(suspect_pct) or not _is_number(degraded_pct):
+            raise ConfigError("CONFIG_TYPE", "monitor success percentages must be numbers")
+        if not (0 < float(degraded_pct) < float(suspect_pct) <= 100):
+            raise ConfigError("CONFIG_VALUE", "monitor percentages must satisfy 0 < degraded < suspect <= 100")
+        retention_days = _expect_int(mo.get("retention_days", 30), 1, 365, "CONFIG_VALUE", "monitor.retention_days")
+        exit_group = mo.get("exit_group")
+        if exit_group is not None:
+            if not _is_str(exit_group) or not exit_group.strip():
+                raise ConfigError("CONFIG_VALUE", "monitor.exit_group must be a non-empty string or null")
+        monitor = MonitorConfig(interval, default_window, short_window, min_samples, stale_after,
+                                gap_threshold, float(suspect_pct), float(degraded_pct), retention_days, exit_group)
+        st = _expect_object(data["storage"], ["db_path", "lock_path"], "CONFIG_INVALID", "storage")
+        db_path = st["db_path"]
+        lock_path = st["lock_path"]
+        for label, p in (("storage.db_path", db_path), ("storage.lock_path", lock_path)):
+            if not _is_str(p) or not p or not os.path.isabs(p):
+                raise ConfigError("CONFIG_VALUE", label + " must be an absolute path")
+            if any(ch in p for ch in ("\n", "\r", "\x00")):
+                raise ConfigError("CONFIG_VALUE", label + " is invalid")
+        storage = StorageConfig(db_path, lock_path)
+
+    return mihomo, scout, tuple(allow), health, mass_guard, monitor, storage, instance_id
+
+
+def validate_config_data(data: Any) -> Config:
+    if type(data) is not dict:
+        raise ConfigError("CONFIG_INVALID", "config must be an object")
+    sv = data.get("schema_version")
+    if not _is_int(sv) or sv not in (1, 2):
+        raise ConfigError("CONFIG_SCHEMA_VERSION", "schema_version must be 1 or 2")
+    if sv == 2 and not all(k in data for k in ("instance_id", "monitor", "storage")):
+        raise ConfigError("CONFIG_SCHEMA_VERSION", "schema_version 2 requires instance_id, monitor, storage")
+    if sv == 1:
+        _expect_object(
+            data,
+            ["schema_version", "mihomo", "scout", "allowlist", "health_policy", "mass_guard"],
+            "CONFIG_INVALID",
+            "config",
+        )
+        mihomo, scout, allow, health, mass_guard, _monitor, _storage, _instance = _parse_common_sections(data, False, False)
+        return Config(1, mihomo, scout, allow, health, mass_guard)
+    _expect_object(
+        data,
+        ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard"],
+        "CONFIG_INVALID",
+        "config",
+    )
+    mihomo, scout, allow, health, mass_guard, monitor, storage, instance_id = _parse_common_sections(data, True, True)
+    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage)
 
 
 def load_config(path: str) -> Config:
