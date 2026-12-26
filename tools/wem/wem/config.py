@@ -1,4 +1,5 @@
 """Strict JSON configuration loading/validation for WEM (schema v1 mock, schema v2 monitor)."""
+import ipaddress
 import json
 import math
 import os
@@ -179,6 +180,7 @@ class AllowlistEntry:
     path_kind: str
     profile: Optional[str] = None
     generation: Optional[str] = None
+    active_endpoint: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,9 @@ class MaintenanceConfig:
     scout_max_stderr_bytes: int = 65536
     scout_max_candidates: int = 20
     scout_retries: int = 0
+    scout_request_timeout_s: int = 2
+    scout_account_file: Optional[str] = None
+    scout_stream_json: bool = False
     candidate_ttl_s: int = 21600
     active_retention_days: int = 30
     candidate_retention_days: int = 30
@@ -349,7 +354,7 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
             obj = _expect_allowed(
                 item,
                 ["name", "transport", "path_kind", "profile"],
-                ["name", "transport", "path_kind", "profile", "generation"],
+                ["name", "transport", "path_kind", "profile", "generation", "active_endpoint"],
                 "CONFIG_ALLOWLIST_INVALID",
                 "allowlist[%d]" % idx,
             )
@@ -387,7 +392,24 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
                 generation = obj["generation"]
                 if not _is_str(generation) or not SAFE_TOKEN_RE.match(generation):
                     raise ConfigError("CONFIG_ALLOWLIST_INVALID", "generation must match [A-Za-z0-9._-]{1,64}")
-        allow.append(AllowlistEntry(name, transport, path_kind, profile, generation))
+        active_endpoint = None
+        if allow_passive and obj.get("active_endpoint") is not None:
+            ae = obj["active_endpoint"]
+            if not _is_str(ae) or any(ch.isspace() for ch in ae):
+                raise ConfigError("CONFIG_ALLOWLIST_INVALID", "active_endpoint must be a canonical ip:port string")
+            try:
+                if ae.startswith("["):
+                    host, port_text = ae[1:].split("]:", 1)
+                else:
+                    host, port_text = ae.rsplit(":", 1)
+                ipaddress.ip_address(host)
+                port = int(port_text)
+                if port < 1 or port > 65535:
+                    raise ValueError("port")
+            except (ValueError, IndexError):
+                raise ConfigError("CONFIG_ALLOWLIST_INVALID", "active_endpoint must be a canonical ip:port string") from None
+            active_endpoint = ae
+        allow.append(AllowlistEntry(name, transport, path_kind, profile, generation, active_endpoint))
 
     # Health policy.
     hp = _expect_object(
@@ -493,7 +515,8 @@ def _parse_maintenance(value: Any) -> MaintenanceConfig:
         "active_failure_repeats", "recovery_stable_duration_s", "recovery_min_successes",
         "cooldown_s", "common_failure_min_proxies", "common_failure_window_s",
         "scout_timeout_s", "scout_max_stdout_bytes", "scout_max_stderr_bytes",
-        "scout_max_candidates", "scout_retries", "candidate_ttl_s",
+        "scout_max_candidates", "scout_retries", "scout_request_timeout_s",
+        "scout_account_file", "scout_stream_json", "candidate_ttl_s",
         "active_retention_days", "candidate_retention_days", "generation_history_retention_days",
     ]
     obj = _expect_allowed(value, ["enabled", "mode", "active_checks_enabled", "scout_executable"], fields, "CONFIG_INVALID", "maintenance")
@@ -506,6 +529,13 @@ def _parse_maintenance(value: Any) -> MaintenanceConfig:
         raise ConfigError("CONFIG_VALUE", "maintenance.scout_executable must be an absolute path")
     def ri(name, default, low, high):
         return _expect_int(obj.get(name, default), low, high, "CONFIG_VALUE", "maintenance." + name)
+    account_file = obj.get("scout_account_file")
+    if account_file is not None:
+        if not _is_str(account_file) or not account_file or not os.path.isabs(account_file) or any(ch in account_file for ch in ("\n", "\r", "\x00")):
+            raise ConfigError("CONFIG_VALUE", "maintenance.scout_account_file must be an absolute path or null")
+    stream_json = obj.get("scout_stream_json", False)
+    if type(stream_json) is not bool:
+        raise ConfigError("CONFIG_TYPE", "maintenance.scout_stream_json must be a boolean")
     return MaintenanceConfig(
         obj["enabled"], obj["mode"], obj["active_checks_enabled"], exe,
         ri("sustained_failure_min_duration_s", 900, 1, 86400),
@@ -521,6 +551,9 @@ def _parse_maintenance(value: Any) -> MaintenanceConfig:
         ri("scout_max_stderr_bytes", 65536, 64, 16777216),
         ri("scout_max_candidates", 20, 1, 1000),
         ri("scout_retries", 0, 0, 3),
+        ri("scout_request_timeout_s", 2, 1, 60),
+        account_file,
+        stream_json,
         ri("candidate_ttl_s", 21600, 1, 30 * 86400),
         ri("active_retention_days", 30, 1, 365),
         ri("candidate_retention_days", 30, 1, 365),

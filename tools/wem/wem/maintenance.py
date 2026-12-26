@@ -12,6 +12,7 @@ from .scout_runner import (
     candidate_id_for,
     run_scout_discover,
     run_verification_batch,
+    split_target,
     validate_executable,
 )
 from .storage import (
@@ -215,6 +216,9 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
         discovered = run_scout_discover(
             exe, mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
             mcfg.scout_max_candidates, retries=mcfg.scout_retries,
+            request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
+            account_file=getattr(mcfg, "scout_account_file", None),
+            stream_json=getattr(mcfg, "scout_stream_json", False),
         )
     except ScoutError as exc:
         return {"status": "BLOCKED", "plan_apply_allowed": False, "automatic_changes_allowed": False,
@@ -237,20 +241,25 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
     for cid, canonical, ep in new_raw:
         if cid in existing_ids:
             continue
-        ver = run_verification_batch(
-            exe,
-            ["--target", "candidate", "--endpoint", canonical, "--proto", "wg",
-             "--profile", entry.profile, "--transport", entry.transport, "--path-kind", entry.path_kind],
-            mcfg.active_failure_repeats, mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes,
-            mcfg.scout_max_stderr_bytes,
-        )
+        try:
+            target_ip, target_port, canonical_target = split_target(canonical)
+            ver = run_verification_batch(
+                exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
+                mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+                request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
+                account_file=getattr(mcfg, "scout_account_file", None),
+                stream_json=getattr(mcfg, "scout_stream_json", False),
+            )
+        except ScoutError as exc:
+            ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
+                   "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
         available = ver["available"]
         successes = ver["attempts_success"]
         attempts = ver["attempts_total"]
         if not available:
             qual, suit, reasons = "SCOUT_CANDIDATE", "REJECTED", [ver["error_code"]]
         elif attempts > 0 and successes == attempts:
-            qual, suit, reasons = "SYNTHETIC_VERIFIED", "SUITABLE", ["REPEATED_TUNNEL_VERIFICATION_PASSED"]
+            qual, suit, reasons = "TUNNEL_VERIFIED", "SUITABLE", ["REPEATED_TUNNEL_VERIFICATION_PASSED"]
         else:
             qual, suit, reasons = "SCOUT_CANDIDATE", "REJECTED", ["TUNNEL_VERIFICATION_FAILED"]
         active_records.append({
@@ -365,10 +374,18 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
             prev = prev_states[entry.name]
             state, need_verify, need_plan = _transition(prev, snap, mcfg, now_ns, common_guard_active)
             if need_verify:
-                args = ["--target", "current", "--proxy-name", entry.name, "--profile", entry.profile,
-                        "--transport", entry.transport, "--path-kind", entry.path_kind]
-                ver = run_verification_batch(exe, args, mcfg.active_failure_repeats, mcfg.scout_timeout_s,
-                                             mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes)
+                try:
+                    target_ip, target_port, canonical_target = split_target(getattr(entry, "active_endpoint", None))
+                    ver = run_verification_batch(
+                        exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
+                        mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+                        request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
+                        account_file=getattr(mcfg, "scout_account_file", None),
+                        stream_json=getattr(mcfg, "scout_stream_json", False),
+                    )
+                except ScoutError as exc:
+                    ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
+                           "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
                 active_records.append({
                     "proxy_name": entry.name, "candidate_id": None, "generation_uid": snap["generation_uid"],
                     "observed_at_ns": now_ns, "source": "maintenance.active.current", "check_kind": "current",

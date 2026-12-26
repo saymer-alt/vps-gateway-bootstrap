@@ -27,8 +27,8 @@ def _script(tmp, name, behavior):
     log = os.path.join(tmp, name + ".calls")
     text = """#!/usr/bin/env python3
 import json, os, subprocess, sys, time
-B = json.loads(%r)
-LOG = %r
+B = json.loads(__BEHAVIOR__)
+LOG = __LOG__
 try:
     with open(LOG, "a") as f:
         f.write(" ".join(sys.argv[1:]) + "\\n")
@@ -37,7 +37,24 @@ except OSError:
 args = sys.argv[1:]
 def arg(name, default=None):
     return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
-if args and args[0] == "discover":
+def result(working, torn, proto="wg"):
+    return {"$schema": "https://raw.githubusercontent.com/vernette/warpscout/master/schema/warpscout-v1.schema.json",
+            "version": 1, "proto": proto, "total": len(working) + len(torn),
+            "working_count": len(working), "best": working[0]["endpoint"] if working else None,
+            "picks": [working[0]] if working else [], "working": working, "torn": torn}
+def emit(obj):
+    if "-stream-json" in args:
+        print(json.dumps({"event": "progress", "phase": "tunnels", "done": 0, "total": obj["total"]}))
+        if obj["working"]:
+            print(json.dumps({"event": "endpoint", "endpoint": obj["working"][0]}))
+        print(json.dumps({"event": "done", "result": obj}))
+    else:
+        print(json.dumps(obj))
+if not args or args[0] != "scan":
+    sys.exit(2)
+target = arg("-target")
+port = arg("-port")
+if target is None:
     if B.get("sleep_discover"):
         time.sleep(float(B["sleep_discover"]))
     if B.get("discover_error") == "nonzero":
@@ -53,25 +70,31 @@ if args and args[0] == "discover":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         with open(B["child_pid_file"], "w") as fh:
             fh.write(str(child.pid))
-    print(json.dumps(B.get("discover")))
+    emit(B.get("discover") or result([], []))
     sys.exit(0)
-if args and args[0] == "verify":
-    target = arg("--target", "current")
-    if B.get("sleep_verify"):
-        time.sleep(float(B["sleep_verify"]))
-    if B.get("exit_verify_nonzero"):
-        sys.stderr.write("SYNTH-STDERR-SENTINEL-VERIFY\\n")
-        sys.exit(3)
-    if target == "candidate":
-        ep = arg("--endpoint")
-        m = B.get("verify_candidate_map", {})
-        ok = bool(m.get(ep, B.get("verify_candidate", False)))
-    else:
-        ok = bool(B.get("verify_current", False))
-    print(json.dumps({"version": 1, "success": ok, "reason_code": "SYNTH_OK" if ok else "SYNTH_FAIL"}))
-    sys.exit(0)
-sys.exit(2)
-""" % (json.dumps(behavior), log)
+ep = "%s:%s" % (target, port)
+if B.get("sleep_verify"):
+    time.sleep(float(B["sleep_verify"]))
+if B.get("exit_verify_nonzero"):
+    sys.stderr.write("SYNTH-STDERR-SENTINEL-VERIFY\\n")
+    sys.exit(3)
+current = B.get("current_target", "198.51.100.1:2408")
+if ep == current:
+    ok = bool(B.get("verify_current", False))
+else:
+    ok = bool(B.get("verify_candidate_map", {}).get(ep, B.get("verify_candidate", False)))
+def ep_obj(torn):
+    return {"endpoint": ep, "ip": target, "port": int(port), "seen_as": "SE", "node": "ARN",
+            "node_city": "Stockholm", "node_country": "SE", "ping_ms": 5.0,
+            "tun_ping_ms": 10.0, "loss_pct": 0.0, "speed_mbps": None,
+            "measured": True, "torn": torn}
+if ok:
+    emit(result([ep_obj(False)], []))
+else:
+    emit(result([], []))
+sys.exit(0)
+"""
+    text = text.replace("__BEHAVIOR__", repr(json.dumps(behavior))).replace("__LOG__", repr(log))
     path = os.path.join(tmp, name + ".py")
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
@@ -89,6 +112,9 @@ class MaintenanceTests(unittest.TestCase):
 
     def _make_cfg(self, behavior, maint=None, allowlist=None, monitor=None, instance_id="synthetic-instance", db_name="state/wem.sqlite3", lock_name="state/monitor.lock", config_name="config.json", make_exe=True):
         exe, log = _script(self.tmp, config_name.replace(".json", "-scout"), behavior or {}) if make_exe else ("/nonexistent/scout", None)
+        account_path = os.path.join(self.tmp, "synthetic-warpscout-account.json")
+        with open(account_path, "w", encoding="utf-8") as fh:
+            fh.write("SYNTH-ACCOUNT-SENTINEL-NOT-READ-BY-WEM")
         m = {
             "enabled": True, "mode": "DRY_RUN", "active_checks_enabled": True,
             "scout_executable": exe, "sustained_failure_min_duration_s": 1,
@@ -96,12 +122,26 @@ class MaintenanceTests(unittest.TestCase):
             "recovery_stable_duration_s": 100, "recovery_min_successes": 2,
             "cooldown_s": 600, "common_failure_min_proxies": 2,
             "scout_timeout_s": 2, "scout_max_stdout_bytes": 1000000,
+            "scout_request_timeout_s": 2, "scout_account_file": account_path,
+            "scout_stream_json": False,
             "candidate_ttl_s": 21600,
         }
         if maint:
             m.update(maint)
+        if allowlist is None:
+            allowlist = [{
+                "name": h2.WG_A, "transport": "wireguard", "path_kind": "direct",
+                "profile": "DIRECT-WG", "generation": "g1", "active_endpoint": "198.51.100.1:2408",
+            }]
+        else:
+            allowlist = [dict(e, active_endpoint=e.get("active_endpoint", "198.51.100.1:2408")) for e in allowlist]
         cfg_dict = h2.make_config(self.tmp, mode="mock", allowlist=allowlist, monitor=monitor or {"min_samples": 2},
                                   instance_id=instance_id, db_name=db_name, lock_name=lock_name, config_name=config_name)
+        cfg_dict["maintenance"] = m
+        behavior["current_target"] = behavior.get("current_target", "198.51.100.1:2408")
+        # rewrite script with current_target injected
+        exe, log = _script(self.tmp, config_name.replace(".json", "-scout"), behavior) if make_exe else ("/nonexistent/scout", None)
+        m["scout_executable"] = exe
         cfg_dict["maintenance"] = m
         path = h2.write_json(self.tmp, config_name, cfg_dict)
         return load_config(path), cfg_dict, log, exe
@@ -163,9 +203,12 @@ class MaintenanceTests(unittest.TestCase):
         self.assertFalse(r["plan_apply_allowed"])
         calls = self._calls(log)
         self.assertGreaterEqual(len(calls), 3)
-        self.assertIn("verify --target current", calls[0])
-        self.assertIn("discover", calls[1])
-        self.assertIn("verify --target candidate", calls[2])
+        self.assertIn("scan", calls[0])
+        self.assertIn("-target 198.51.100.1", calls[0])
+        self.assertIn("scan", calls[1])
+        self.assertNotIn("-target", calls[1])
+        self.assertIn("-target 198.51.100.10", calls[2])
+        self.assertIn("-a " + os.path.join(self.tmp, "synthetic-warpscout-account.json"), calls[0])
         # M3-T19: passive observations remain separate from active verification evidence.
         conn = storage.open_db(cfg.storage.db_path, readonly=True)
         try:
