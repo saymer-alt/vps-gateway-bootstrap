@@ -495,7 +495,7 @@ class TransportTests(unittest.TestCase):
         cfg = h2.make_config(self.tmp)
         db_path = cfg["storage"]["db_path"]
         conn = storage.open_db(db_path, readonly=False, create_parent=True)
-        conn.execute("PRAGMA user_version = 2")
+        conn.execute("PRAGMA user_version = 3")
         storage.close_db(conn)
         with self.assertRaises(StorageError) as ctx:
             storage.open_db(db_path, readonly=True)

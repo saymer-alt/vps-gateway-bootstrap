@@ -20,10 +20,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("usage: wem", out.lower())
         code, out, err = helpers.run_cli(["version"])
         self.assertEqual(code, 0)
-        self.assertIn("0.2.0-mvp2", out)
+        self.assertIn("0.3.0-mvp3", out)
         code, out, err = helpers.run_cli(["--version"])
         self.assertEqual(code, 0)
-        self.assertIn("0.2.0-mvp2", out)
+        self.assertIn("0.3.0-mvp3", out)
 
     def test_config_validate_smoke(self):
         code, out, err = helpers.run_cli(["config", "validate", "--config", self.cfg, "--json"])
@@ -44,7 +44,7 @@ class CliTests(unittest.TestCase):
         self.assertFalse(report2["automatic_changes_allowed"])
         self.assertEqual(report2["schema_version"], 1)
         self.assertEqual(report2["tool"], "wem")
-        self.assertEqual(report2["tool_version"], "0.2.0-mvp2")
+        self.assertEqual(report2["tool_version"], "0.3.0-mvp3")
         self.assertEqual(len(report2["proxies"]), 1)
 
     def test_status_human_output(self):

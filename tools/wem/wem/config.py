@@ -221,6 +221,31 @@ class StorageConfig:
 
 
 @dataclass(frozen=True)
+class MaintenanceConfig:
+    enabled: bool
+    mode: str
+    active_checks_enabled: bool
+    scout_executable: str
+    sustained_failure_min_duration_s: int = 900
+    sustained_failure_min_windows: int = 3
+    active_failure_repeats: int = 3
+    recovery_stable_duration_s: int = 900
+    recovery_min_successes: int = 5
+    cooldown_s: int = 1800
+    common_failure_min_proxies: int = 2
+    common_failure_window_s: int = 300
+    scout_timeout_s: int = 120
+    scout_max_stdout_bytes: int = 4194304
+    scout_max_stderr_bytes: int = 65536
+    scout_max_candidates: int = 20
+    scout_retries: int = 0
+    candidate_ttl_s: int = 21600
+    active_retention_days: int = 30
+    candidate_retention_days: int = 30
+    generation_history_retention_days: int = 365
+
+
+@dataclass(frozen=True)
 class Config:
     schema_version: int
     mihomo: MihomoConfig
@@ -231,6 +256,7 @@ class Config:
     instance_id: Optional[str] = None
     monitor: Optional[MonitorConfig] = None
     storage: Optional[StorageConfig] = None
+    maintenance: Optional[MaintenanceConfig] = None
 
 
 def _parse_secret_ref(secret_ref: Any, allow_none: bool) -> Tuple[str, str]:
@@ -460,6 +486,48 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
     return mihomo, scout, tuple(allow), health, mass_guard, monitor, storage, instance_id
 
 
+def _parse_maintenance(value: Any) -> MaintenanceConfig:
+    fields = [
+        "enabled", "mode", "active_checks_enabled", "scout_executable",
+        "sustained_failure_min_duration_s", "sustained_failure_min_windows",
+        "active_failure_repeats", "recovery_stable_duration_s", "recovery_min_successes",
+        "cooldown_s", "common_failure_min_proxies", "common_failure_window_s",
+        "scout_timeout_s", "scout_max_stdout_bytes", "scout_max_stderr_bytes",
+        "scout_max_candidates", "scout_retries", "candidate_ttl_s",
+        "active_retention_days", "candidate_retention_days", "generation_history_retention_days",
+    ]
+    obj = _expect_allowed(value, ["enabled", "mode", "active_checks_enabled", "scout_executable"], fields, "CONFIG_INVALID", "maintenance")
+    if type(obj["enabled"]) is not bool or type(obj["active_checks_enabled"]) is not bool:
+        raise ConfigError("CONFIG_TYPE", "maintenance.enabled and active_checks_enabled must be booleans")
+    if obj["mode"] not in ("MONITOR_ONLY", "DRY_RUN"):
+        raise ConfigError("CONFIG_VALUE", "maintenance.mode must be MONITOR_ONLY or DRY_RUN")
+    exe = obj["scout_executable"]
+    if not _is_str(exe) or not exe or not os.path.isabs(exe) or any(ch in exe for ch in ("\n", "\r", "\x00")):
+        raise ConfigError("CONFIG_VALUE", "maintenance.scout_executable must be an absolute path")
+    def ri(name, default, low, high):
+        return _expect_int(obj.get(name, default), low, high, "CONFIG_VALUE", "maintenance." + name)
+    return MaintenanceConfig(
+        obj["enabled"], obj["mode"], obj["active_checks_enabled"], exe,
+        ri("sustained_failure_min_duration_s", 900, 1, 86400),
+        ri("sustained_failure_min_windows", 3, 1, 100),
+        ri("active_failure_repeats", 3, 1, 10),
+        ri("recovery_stable_duration_s", 900, 1, 86400),
+        ri("recovery_min_successes", 5, 1, 100),
+        ri("cooldown_s", 1800, 1, 86400),
+        ri("common_failure_min_proxies", 2, 1, 100),
+        ri("common_failure_window_s", 300, 1, 86400),
+        ri("scout_timeout_s", 120, 1, 600),
+        ri("scout_max_stdout_bytes", 4194304, 64, 16777216),
+        ri("scout_max_stderr_bytes", 65536, 64, 16777216),
+        ri("scout_max_candidates", 20, 1, 1000),
+        ri("scout_retries", 0, 0, 3),
+        ri("candidate_ttl_s", 21600, 1, 30 * 86400),
+        ri("active_retention_days", 30, 1, 365),
+        ri("candidate_retention_days", 30, 1, 365),
+        ri("generation_history_retention_days", 365, 1, 3650),
+    )
+
+
 def validate_config_data(data: Any) -> Config:
     if type(data) is not dict:
         raise ConfigError("CONFIG_INVALID", "config must be an object")
@@ -477,14 +545,16 @@ def validate_config_data(data: Any) -> Config:
         )
         mihomo, scout, allow, health, mass_guard, _monitor, _storage, _instance = _parse_common_sections(data, False, False)
         return Config(1, mihomo, scout, allow, health, mass_guard)
-    _expect_object(
+    _expect_allowed(
         data,
         ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard"],
+        ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard", "maintenance"],
         "CONFIG_INVALID",
         "config",
     )
     mihomo, scout, allow, health, mass_guard, monitor, storage, instance_id = _parse_common_sections(data, True, True)
-    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage)
+    maintenance = _parse_maintenance(data["maintenance"]) if "maintenance" in data else None
+    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage, maintenance)
 
 
 def load_config(path: str) -> Config:

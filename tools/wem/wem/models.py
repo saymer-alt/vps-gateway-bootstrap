@@ -2,7 +2,7 @@
 from typing import Dict, List, Optional
 
 TOOL_NAME = "wem"
-TOOL_VERSION = "0.2.0-mvp2"
+TOOL_VERSION = "0.3.0-mvp3"
 
 STATES = ("HEALTHY", "SUSPECT", "DEGRADED", "FAILED", "UNKNOWN")
 

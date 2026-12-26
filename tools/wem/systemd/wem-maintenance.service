@@ -1,0 +1,27 @@
+[Unit]
+Description=WEM DRY_RUN maintenance diagnostic cycle (no automatic changes; NOT PRODUCTION QUALIFIED)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wem
+Group=wem
+ExecStart=/usr/bin/python3 -m wem maintenance dry-run --config /etc/wem/wem.json --json
+SuccessExitStatus=0 3
+Restart=no
+TimeoutStartSec=600s
+UMask=0077
+StateDirectory=wem
+StateDirectoryMode=0700
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectHostname=true
+ReadWritePaths=/var/lib/wem
+ReadOnlyPaths=/etc/wem /opt/wem
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true

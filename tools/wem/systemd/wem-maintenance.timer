@@ -1,0 +1,12 @@
+[Unit]
+Description=WEM DRY_RUN maintenance daily timer (initial schedule; operator-controlled; NOT PRODUCTION QUALIFIED)
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+AccuracySec=1m
+RandomizedDelaySec=5m
+Unit=wem-maintenance.service
+
+[Install]
+WantedBy=timers.target

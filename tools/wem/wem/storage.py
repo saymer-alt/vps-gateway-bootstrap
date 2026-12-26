@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 from .models import StorageError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BUSY_TIMEOUT_MS = 5000
 RETENTION_CLEANUP_INTERVAL_NS = 24 * 3600 * 1000000000
 
@@ -113,6 +113,73 @@ CREATE TABLE run_group_state (
 );
 """
 
+V2_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS maintenance_runs (
+  run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at_ns INTEGER NOT NULL,
+  finished_at_ns INTEGER,
+  outcome TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  config_fingerprint TEXT,
+  summary_redacted TEXT
+);
+CREATE TABLE IF NOT EXISTS maintenance_state (
+  instance_id TEXT NOT NULL,
+  proxy_name TEXT NOT NULL,
+  state TEXT NOT NULL,
+  state_since_ns INTEGER NOT NULL,
+  failure_start_ns INTEGER,
+  failure_windows INTEGER NOT NULL DEFAULT 0,
+  recovery_start_ns INTEGER,
+  recovery_successes INTEGER NOT NULL DEFAULT 0,
+  cooldown_until_ns INTEGER,
+  last_eval_ns INTEGER,
+  reasons_json TEXT,
+  PRIMARY KEY (instance_id, proxy_name)
+);
+CREATE TABLE IF NOT EXISTS active_verifications (
+  verification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES maintenance_runs(run_id),
+  instance_id TEXT NOT NULL,
+  proxy_name TEXT,
+  candidate_id TEXT,
+  generation_uid INTEGER,
+  observed_at_ns INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('maintenance.active.current','maintenance.active.candidate','maintenance.discovery')),
+  check_kind TEXT NOT NULL CHECK (check_kind IN ('current','candidate','discovery')),
+  profile TEXT NOT NULL,
+  attempts_total INTEGER NOT NULL,
+  attempts_success INTEGER NOT NULL,
+  success INTEGER NOT NULL CHECK (success IN (0,1)),
+  reason_code TEXT,
+  detail_redacted TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_active_verifications_instance_time ON active_verifications(instance_id, observed_at_ns);
+CREATE TABLE IF NOT EXISTS candidates (
+  candidate_id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  transport TEXT NOT NULL,
+  path_kind TEXT NOT NULL,
+  proto TEXT NOT NULL,
+  source TEXT NOT NULL,
+  first_seen_ns INTEGER NOT NULL,
+  last_seen_ns INTEGER NOT NULL,
+  fresh_until_ns INTEGER NOT NULL,
+  last_verified_ns INTEGER,
+  verification_attempts INTEGER NOT NULL DEFAULT 0,
+  verification_successes INTEGER NOT NULL DEFAULT 0,
+  verification_failures INTEGER NOT NULL DEFAULT 0,
+  qualification TEXT NOT NULL,
+  suitability TEXT NOT NULL,
+  reasons_json TEXT,
+  generation_ref INTEGER,
+  updated_at_ns INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_candidates_instance_profile ON candidates(instance_id, profile, updated_at_ns);
+"""
+SCHEMA_FULL_SQL = SCHEMA_SQL + V2_TABLES_SQL
+
 
 def _is_symlink(path):
     try:
@@ -202,7 +269,7 @@ def open_db(db_path, readonly=False, create_parent=False):
                     raise StorageError("STORAGE_SCHEMA_UNSUPPORTED", "database has tables but no schema version")
                 try:
                     conn.executescript(
-                        "BEGIN IMMEDIATE;\n" + SCHEMA_SQL +
+                        "BEGIN IMMEDIATE;\n" + SCHEMA_FULL_SQL +
                         "\nINSERT INTO meta(key, value) VALUES ('schema_version', '" + str(SCHEMA_VERSION) + "');\n"
                         "PRAGMA user_version = " + str(SCHEMA_VERSION) + ";\nCOMMIT;"
                     )
@@ -212,6 +279,25 @@ def open_db(db_path, readonly=False, create_parent=False):
                     except sqlite3.Error:
                         pass
                     raise StorageError("STORAGE_ERROR", "cannot initialize database schema") from None
+            elif version == 1:
+                # Transactional MVP-2 -> MVP-3 migration; preserves accumulated history.
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    for stmt in [s.strip() for s in V2_TABLES_SQL.split(";") if s.strip()]:
+                        conn.execute(stmt)
+                    conn.execute(
+                        "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (str(SCHEMA_VERSION),),
+                    )
+                    conn.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
+                    conn.execute("COMMIT")
+                except sqlite3.Error:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise StorageError("STORAGE_MIGRATION_FAILED", "database migration failed") from None
             elif version != SCHEMA_VERSION:
                 raise StorageError("STORAGE_SCHEMA_UNSUPPORTED", "unsupported database schema version")
         _secure_db_files(db_path)
@@ -458,7 +544,73 @@ def count_table(conn, table):
     return int(conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
 
 
-def prune_retention(conn, now_ns, retention_days):
+def insert_maintenance_run(conn, started_ns, finished_ns, outcome, mode, config_fp, summary_redacted):
+    cur = conn.execute(
+        "INSERT INTO maintenance_runs (started_at_ns, finished_at_ns, outcome, mode, config_fingerprint, summary_redacted) "
+        "VALUES (?,?,?,?,?,?)", (started_ns, finished_ns, outcome, mode, config_fp, summary_redacted))
+    return cur.lastrowid
+
+
+def fetch_maintenance_state(conn, instance_id, proxy_name):
+    row = conn.execute("SELECT * FROM maintenance_state WHERE instance_id=? AND proxy_name=?",
+                       (instance_id, proxy_name)).fetchone()
+    return None if row is None else dict(row)
+
+
+def upsert_maintenance_state(conn, instance_id, proxy_name, state, state_since_ns, failure_start_ns,
+                             failure_windows, recovery_start_ns, recovery_successes, cooldown_until_ns,
+                             last_eval_ns, reasons_json):
+    conn.execute(
+        "INSERT INTO maintenance_state (instance_id, proxy_name, state, state_since_ns, failure_start_ns, "
+        "failure_windows, recovery_start_ns, recovery_successes, cooldown_until_ns, last_eval_ns, reasons_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(instance_id, proxy_name) DO UPDATE SET "
+        "state=excluded.state, state_since_ns=excluded.state_since_ns, failure_start_ns=excluded.failure_start_ns, "
+        "failure_windows=excluded.failure_windows, recovery_start_ns=excluded.recovery_start_ns, "
+        "recovery_successes=excluded.recovery_successes, cooldown_until_ns=excluded.cooldown_until_ns, "
+        "last_eval_ns=excluded.last_eval_ns, reasons_json=excluded.reasons_json",
+        (instance_id, proxy_name, state, state_since_ns, failure_start_ns, failure_windows,
+         recovery_start_ns, recovery_successes, cooldown_until_ns, last_eval_ns, reasons_json))
+
+
+def insert_active_verification(conn, run_id, instance_id, proxy_name, candidate_id, generation_uid,
+                               observed_at_ns, source, check_kind, profile, attempts_total,
+                               attempts_success, success, reason_code, detail_redacted):
+    cur = conn.execute(
+        "INSERT INTO active_verifications (run_id, instance_id, proxy_name, candidate_id, generation_uid, "
+        "observed_at_ns, source, check_kind, profile, attempts_total, attempts_success, success, reason_code, detail_redacted) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, instance_id, proxy_name, candidate_id, generation_uid, observed_at_ns, source,
+         check_kind, profile, attempts_total, attempts_success, success, reason_code, detail_redacted))
+    return cur.lastrowid
+
+
+def upsert_candidate(conn, c):
+    conn.execute(
+        "INSERT INTO candidates (candidate_id, instance_id, profile, transport, path_kind, proto, source, "
+        "first_seen_ns, last_seen_ns, fresh_until_ns, last_verified_ns, verification_attempts, "
+        "verification_successes, verification_failures, qualification, suitability, reasons_json, "
+        "generation_ref, updated_at_ns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(candidate_id) DO UPDATE SET last_seen_ns=excluded.last_seen_ns, fresh_until_ns=excluded.fresh_until_ns, "
+        "last_verified_ns=excluded.last_verified_ns, verification_attempts=excluded.verification_attempts, "
+        "verification_successes=excluded.verification_successes, verification_failures=excluded.verification_failures, "
+        "qualification=excluded.qualification, suitability=excluded.suitability, reasons_json=excluded.reasons_json, "
+        "generation_ref=excluded.generation_ref, updated_at_ns=excluded.updated_at_ns",
+        (c["candidate_id"], c["instance_id"], c["profile"], c["transport"], c["path_kind"], c["proto"],
+         c["source"], c["first_seen_ns"], c["last_seen_ns"], c["fresh_until_ns"], c.get("last_verified_ns"),
+         c.get("verification_attempts", 0), c.get("verification_successes", 0),
+         c.get("verification_failures", 0), c["qualification"], c["suitability"], c.get("reasons_json", "[]"),
+         c.get("generation_ref"), c["updated_at_ns"]))
+
+
+def fetch_candidates(conn, instance_id, profile):
+    rows = conn.execute(
+        "SELECT * FROM candidates WHERE instance_id=? AND profile=? ORDER BY candidate_id ASC",
+        (instance_id, profile)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def prune_retention(conn, now_ns, retention_days, generation_history_retention_days=None,
+                    active_retention_days=None, candidate_retention_days=None):
     row = conn.execute("SELECT value FROM meta WHERE key='last_retention_ns'").fetchone()
     last = None
     if row is not None:
@@ -492,12 +644,27 @@ def prune_retention(conn, now_ns, retention_days):
         (cutoff,),
     )
     deleted["monitor_runs"] = cur.rowcount
+    gen_days = retention_days if generation_history_retention_days is None else generation_history_retention_days
+    gen_cutoff = now_ns - gen_days * 86400 * 1000000000
     cur = conn.execute(
         "DELETE FROM proxy_generations WHERE active=0 AND ended_at_ns IS NOT NULL AND ended_at_ns < ? "
-        "AND NOT EXISTS (SELECT 1 FROM observations WHERE observations.generation_uid = proxy_generations.generation_uid)",
-        (cutoff,),
+        "AND NOT EXISTS (SELECT 1 FROM observations WHERE observations.generation_uid = proxy_generations.generation_uid) "
+        "AND NOT EXISTS (SELECT 1 FROM active_verifications WHERE active_verifications.generation_uid = proxy_generations.generation_uid)",
+        (gen_cutoff,),
     )
     deleted["proxy_generations"] = cur.rowcount
+    active_cut = now_ns - (retention_days if active_retention_days is None else active_retention_days) * 86400 * 1000000000
+    cand_cut = now_ns - (retention_days if candidate_retention_days is None else candidate_retention_days) * 86400 * 1000000000
+    cur = conn.execute("DELETE FROM active_verifications WHERE observed_at_ns < ?", (active_cut,))
+    deleted["active_verifications"] = cur.rowcount
+    cur = conn.execute("DELETE FROM candidates WHERE updated_at_ns < ?", (cand_cut,))
+    deleted["candidates"] = cur.rowcount
+    cur = conn.execute(
+        "DELETE FROM maintenance_runs WHERE started_at_ns < ? AND NOT EXISTS "
+        "(SELECT 1 FROM active_verifications WHERE active_verifications.run_id = maintenance_runs.run_id)",
+        (active_cut,),
+    )
+    deleted["maintenance_runs"] = cur.rowcount
     conn.execute(
         "INSERT INTO meta(key, value) VALUES ('last_retention_ns', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

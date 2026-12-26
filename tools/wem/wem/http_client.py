@@ -78,7 +78,7 @@ class PassiveClient:
             headers = {
                 "Accept": "application/json",
                 "Connection": "close",
-                "User-Agent": "wem/0.2.0-mvp2",
+                "User-Agent": "wem/0.3.0-mvp3",
             }
             if self._secret is not None:
                 headers["Authorization"] = "Bearer " + self._secret
