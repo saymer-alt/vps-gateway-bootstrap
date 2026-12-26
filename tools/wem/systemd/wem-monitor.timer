@@ -1,0 +1,18 @@
+# WEM passive monitor timer (MONITOR_ONLY, NOT PRODUCTION QUALIFIED)
+# Install only by OWNER during an authorized pilot stage after manual smoke succeeded.
+# Initial recommended interval 30 s; configurable via monitor.interval_seconds and this
+# timer together. Persistent=false avoids catch-up bursts after host downtime; gaps are
+# recorded by WEM as NO_NEW_OBSERVATIONS, never as fabricated failed observations.
+[Unit]
+Description=WEM passive Mihomo monitor timer
+Documentation=file:/opt/wem/docs/ee-pilot-guide.md
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Persistent=false
+Unit=wem-monitor.service
+
+[Install]
+WantedBy=timers.target

@@ -47,9 +47,14 @@ Status: **MONITOR_ONLY implementation, synthetic/loopback verified — NOT PRODU
   `history --live`; schema v2 config validation; live requires both passive mode and
   explicit `--live`; exit codes 0/2/3/4/5/1 documented; human/JSON reports.
 - Documentation: `README.md`, `docs/mvp2-contracts.md`, updated amendments/roadmap/
-  regression backlog/fleet compatibility, synthetic `examples/wem_config_v2.json`.
+  regression backlog/fleet compatibility, synthetic `examples/wem_config_v2.json`,
+  `examples/wem_config_v2_ee_3proxies.json`, installation/EE pilot/uninstall guides.
+- Packaging/systemd templates: `systemd/wem-monitor.service`, `systemd/wem-monitor.timer`
+  (templates only; not installed by WEM; static verification only in M2-03); standalone
+  `wem-0.2.0-mvp2.tar.gz` release archive with deterministic build verification.
 - Tests: 125 PASS on Python 3.8.13 (83 existing MVP-1 tests preserved + 42 new MVP-2 tests
-  covering M2-T01…M2-T34 and C01–C05 with synthetic loopback HTTP server).
+  covering M2-T01…M2-T34 and C01–C05 with synthetic loopback HTTP server); M2-03 adds
+  packaging/systemd regression tests (see M2-03 acceptance artifacts).
 
 ### Limitations
 - NOT PRODUCTION QUALIFIED; no real Mihomo runtime/pilot qualification performed.

@@ -112,6 +112,26 @@ Bearer secret is not made read-only by WEM's method restrictions; it grants broa
 rights and must be protected by loopback binding, file permissions, service isolation and
 systemd hardening (`docs/mvp2-contracts.md`). Ordinary monitoring does not require root.
 
+## Standalone release, installation and EE pilot
+
+The standalone release archive `wem-0.2.0-mvp2.tar.gz` contains the Python package, docs,
+synthetic configs (including `examples/wem_config_v2_ee_3proxies.json`), systemd unit
+templates in `systemd/`, installation guide, EE pilot guide and uninstall/rollback guide;
+it excludes tests, Git metadata and operational data and requires no Git/pip/Docker.
+
+- Installation layout and manual smoke: `docs/linux-install.md`
+- EE VPS pilot commands, checkpoints, stop criteria and rollback: `docs/ee-pilot-guide.md`
+- Uninstall/rollback preserving history by default: `docs/uninstall-rollback.md`
+- Systemd templates (stored in repository `tools/wem/systemd/`, not installed by WEM):
+  `systemd/wem-monitor.service`, `systemd/wem-monitor.timer` (oneshot, User=wem,
+  StateDirectory=wem 0700, UMask=0077, loopback-only IPAllow, SuccessExitStatus=0 3,
+  Restart=no, bounded TimeoutStartSec=25s; timer 45s boot / 30s interval, Persistent=false).
+  Systemd runtime validation is `STATIC_ONLY` in M2-03; OWNER installs/enables only after
+  manual smoke and separate GO.
+
+Release packaging is verified by two deterministic builds and fresh extraction; see M2-03
+acceptance artifacts (`RELEASE-MANIFEST.md`).
+
 ## Tests
 
 ```bash
