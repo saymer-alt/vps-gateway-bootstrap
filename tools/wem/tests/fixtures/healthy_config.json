@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "mihomo": {
+    "mode": "mock",
+    "api_base": "http://127.0.0.1:9090",
+    "secret_ref": {"type": "file", "path": "/etc/wem/mihomo.secret"},
+    "api_timeout_ms": 2000,
+    "expected_version": "v1.19.36"
+  },
+  "scout": {"required_schema_version": 1, "expected_version": "0.19.0", "tun_ping_count": 10},
+  "allowlist": [
+    {"name": "WARP-WG-SYNTH-1", "transport": "wireguard", "path_kind": "direct"}
+  ],
+  "health_policy": {
+    "targets": [
+      {"url": "https://example.invalid/204", "expected_status": [204]},
+      {"url": "https://example.invalid/status", "expected_status": [200, 204]}
+    ],
+    "repeats": 3,
+    "request_timeout_ms": 3000,
+    "failed_confirmations": 3,
+    "degraded_loss_pct": 5,
+    "freshness_max_age_s": 21600
+  },
+  "mass_guard": {"min_managed_proxies": 2, "min_affected_proxies": 2}
+}
