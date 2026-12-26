@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -52,7 +53,12 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _is_str(value: Any) -> bool:
@@ -201,6 +207,8 @@ def validate_config_data(data: Any) -> Config:
     sver = s["expected_version"]
     if not _is_str(sver) or not sver:
         raise ConfigError("CONFIG_TYPE", "scout.expected_version must be a non-empty string")
+    if not re.match(r"^[vV]?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$", sver):
+        raise ConfigError("CONFIG_VALUE", "scout.expected_version must be semver-like (e.g. 0.19.0)")
     tpc = s["tun_ping_count"]
     if tpc is not None:
         if not _is_int(tpc) or tpc < 5:

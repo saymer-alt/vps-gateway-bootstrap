@@ -1,5 +1,4 @@
 """Mock Mihomo API fixture transport for WEM MVP-1 (no network, no sockets)."""
-import json
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -150,8 +149,8 @@ class MockMihomo:
             if not isinstance(body, str):
                 return ("malformed", None, "response body is not a string")
             try:
-                data = json.loads(body)
-            except ValueError:
+                data = strict_json_loads(body, "FIXTURE")
+            except ConfigError:
                 return ("malformed", None, "response body is not valid JSON")
         return ("ok", status, data)
 

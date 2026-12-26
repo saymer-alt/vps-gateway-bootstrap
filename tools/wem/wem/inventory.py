@@ -70,6 +70,7 @@ def build_inventory(config: Any, mock: MockMihomo) -> Dict[str, Any]:
             "actual_path_kind": None,
             "alive": None,
             "has_dialer_proxy": False,
+            "has_amneziawg_options": False,
             "eligible": False,
             "reasons": [],
             "error": None,
@@ -101,6 +102,13 @@ def build_inventory(config: Any, mock: MockMihomo) -> Dict[str, Any]:
             rec["error"] = code
             api_errors.append({"code": code, "message": "proxy snapshot missing type"})
             continue
+        snap_name = snapshot.get("name")
+        if not isinstance(snap_name, str) or not snap_name.strip() or snap_name != entry.name:
+            code = "API_MALFORMED"
+            rec["reasons"].append(code)
+            rec["error"] = code
+            api_errors.append({"code": code, "message": "proxy snapshot name does not match allowlist"})
+            continue
         dialer = snapshot.get("dialer-proxy", "")
         if dialer is None:
             dialer = ""
@@ -116,6 +124,8 @@ def build_inventory(config: Any, mock: MockMihomo) -> Dict[str, Any]:
         rec["snapshot"] = snapshot
         rec["alive"] = alive
         rec["has_dialer_proxy"] = bool(dialer.strip())
+        awg_options = snapshot.get("amnezia-wg-option")
+        rec["has_amneziawg_options"] = awg_options is not None and awg_options not in ({}, "", [])
         server = snapshot.get("server")
         port = snapshot.get("port")
         if server is None or server == "" or port is None:
@@ -129,9 +139,9 @@ def build_inventory(config: Any, mock: MockMihomo) -> Dict[str, Any]:
             else:
                 rec["endpoint"] = {"server": server, "port": port, "canonical": endpoint_text}
         t_lower = proxy_type.strip().lower()
-        if "wireguard" in t_lower or t_lower == "wg":
+        if t_lower in ("wireguard", "wg"):
             actual_transport = "wireguard"
-        elif "masque" in t_lower:
+        elif t_lower == "masque":
             actual_transport = "masque"
         else:
             actual_transport = "other"
@@ -153,6 +163,10 @@ def build_inventory(config: Any, mock: MockMihomo) -> Dict[str, Any]:
             if entry.path_kind == "direct":
                 if actual_transport != "wireguard" or rec["has_dialer_proxy"] or actual_path != "direct":
                     rec["reasons"].append("PATH_KIND_MISMATCH")
+                elif rec["has_amneziawg_options"]:
+                    # Amendment #2: regular WireGuard probes are not proof of
+                    # AmneziaWG capability; keep it observation-only in MVP-1.
+                    rec["reasons"].append("DIRECT_AWG_REQUIRES_QUALIFICATION")
                 else:
                     rec["eligible"] = True
             elif entry.path_kind == "nested":

@@ -4,6 +4,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,7 +30,12 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_num(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def normalize_version(value: Any) -> str:
@@ -41,12 +47,21 @@ def normalize_version(value: Any) -> str:
     return text
 
 
+_ISO_FRACTION_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.(\d+)(.*)$")
+
+
 def _parse_iso8601(value: Any) -> Optional[datetime]:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
     if text.endswith("Z") or text.endswith("z"):
         text = text[:-1] + "+00:00"
+    # Python 3.8 fromisoformat accepts at most 6 fractional digits; ISO8601
+    # allows arbitrary precision (e.g. nanoseconds), so truncate to microseconds.
+    match = _ISO_FRACTION_RE.match(text)
+    if match:
+        fraction = match.group(2)
+        text = match.group(1) + "." + fraction[:6] + match.group(3)
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
@@ -119,6 +134,8 @@ def _validate_endpoint(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Tup
     if not raw["measured"]:
         if raw["loss_pct"] is not None or raw["tun_ping_ms"] is not None:
             return None, ("SCOUT_INCONSISTENT", "loss/tun_ping must be null when measured=false")
+    elif raw["loss_pct"] is None:
+        return None, ("SCOUT_INCONSISTENT", "loss_pct must be numeric when measured=true")
     if raw["torn"] and not raw["measured"]:
         return None, ("SCOUT_INCONSISTENT", "torn=true requires measured=true")
     canonical = _canonical_endpoint(raw["endpoint"], raw["ip"], raw["port"])
@@ -387,7 +404,7 @@ def parse_scout_inputs(
             observed_dt = None
             source = "invalid_cli"
             reliable = False
-            freshness = "FRESHNESS_INVALID"
+            freshness = "FRESHNESS_UNKNOWN"
         elif cli_dt is not None:
             observed_dt = cli_dt
             source = "cli"
@@ -399,18 +416,18 @@ def parse_scout_inputs(
                 observed_dt = datetime.fromtimestamp(mtime, timezone.utc)
             except OSError:
                 observed_dt = None
+                freshness = "FRESHNESS_UNKNOWN"
             source = "file_mtime"
             reliable = False
-            freshness = "UNKNOWN"
+            if observed_dt is not None:
+                freshness = "UNKNOWN"
         if observed_dt is not None:
             meta["observed_at"] = observed_dt.isoformat()
             age = (now - observed_dt).total_seconds()
             if source == "file_mtime":
                 meta["warnings"].append(_safe_error("MTIME_FALLBACK_USED", "freshness uses less reliable file mtime"))
                 context["warnings"].append(_safe_error("MTIME_FALLBACK_USED", "freshness uses less reliable file mtime"))
-            if cli_ts_invalid:
-                freshness = "FRESHNESS_INVALID"
-            elif age < -60:
+            if age < -60:
                 freshness = "FRESHNESS_INVALID"
             elif age > getattr(scout_config, "freshness_max_age_s", 21600):
                 freshness = "STALE"
@@ -432,13 +449,16 @@ def parse_scout_inputs(
             }
             context["fresh_reports"].append(internal)
         else:
-            meta["status"] = "STALE" if freshness == "STALE" else "INVALID_FRESHNESS"
+            meta["status"] = freshness if freshness in ("STALE", "FRESHNESS_UNKNOWN", "FRESHNESS_INVALID") else "INVALID_FRESHNESS"
             if freshness == "STALE":
                 meta["warnings"].append(_safe_error("STALE_OBSERVATION", "Scout observation is stale"))
                 context["warnings"].append(_safe_error("STALE_OBSERVATION", "Scout observation is stale"))
-            else:
+            elif freshness == "FRESHNESS_INVALID":
                 meta["warnings"].append(_safe_error("FRESHNESS_INVALID", "Scout observation time is invalid"))
                 context["warnings"].append(_safe_error("FRESHNESS_INVALID", "Scout observation time is invalid"))
+            else:
+                meta["warnings"].append(_safe_error("FRESHNESS_UNKNOWN", "Scout observation time is unknown"))
+                context["warnings"].append(_safe_error("FRESHNESS_UNKNOWN", "Scout observation time is unknown"))
             internal = {
                 "label": label,
                 "input_index": pos,

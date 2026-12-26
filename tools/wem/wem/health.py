@@ -138,6 +138,7 @@ def evaluate(config: Any, mock: MockMihomo, scout_context: Dict[str, Any], now: 
     now = now.astimezone(timezone.utc)
     inventory = build_inventory(config, mock)
     api_errors: List[Dict[str, str]] = list(inventory.get("api_errors", []))
+    proxy_api_errors: List[Dict[str, str]] = []
     warnings: List[Dict[str, str]] = list(scout_context.get("warnings", []))
     errors: List[Dict[str, str]] = list(scout_context.get("errors", []))
     if inventory.get("global_error"):
@@ -177,6 +178,8 @@ def evaluate(config: Any, mock: MockMihomo, scout_context: Dict[str, Any], now: 
             "threshold_statistically_resolved": stats_resolved,
             "degraded_loss_pct": threshold,
         }
+        if not sample_known:
+            append_unique(result["notes"], "SAMPLE_SIZE_UNKNOWN")
         result["freshness"] = {
             "max_age_s": config.health_policy.freshness_max_age_s,
             "scout_fresh_matches": 0,
@@ -237,7 +240,13 @@ def evaluate(config: Any, mock: MockMihomo, scout_context: Dict[str, Any], now: 
                 elif dr.kind == "API_ERROR":
                     code = dr.api_code or "API_MALFORMED"
                     append_unique(delay_api_codes, code)
-                    api_errors.append({"code": code, "message": dr.detail or code})
+                    error_entry = {"code": code, "message": dr.detail or code}
+                    if code == "PROXY_NOT_FOUND":
+                        # Per API-CONTRACT: per-proxy 404 is UNKNOWN, not a
+                        # global Mihomo API error / mass-guard G1 condition.
+                        proxy_api_errors.append(error_entry)
+                    else:
+                        api_errors.append(error_entry)
         active_total = pass_count + fail_count + unverified_count
         result["observations"]["mihomo"] = {
             "attempts": active_total,
@@ -427,7 +436,7 @@ def evaluate(config: Any, mock: MockMihomo, scout_context: Dict[str, Any], now: 
             "mihomo": {
                 "mode": config.mihomo.mode,
                 "fixture": "provided",
-                "status": "ERROR" if api_errors else "OK",
+                "status": "ERROR" if (api_errors or proxy_api_errors) else "OK",
                 "version": inventory.get("version"),
                 "global_network_error": bool(mock.global_network_error),
             },
@@ -442,6 +451,6 @@ def evaluate(config: Any, mock: MockMihomo, scout_context: Dict[str, Any], now: 
             },
         },
         "warnings": unique_dicts(warnings),
-        "errors": unique_dicts(errors + api_errors),
+        "errors": unique_dicts(errors + api_errors + proxy_api_errors),
     }
     return report
