@@ -16,6 +16,13 @@
 # - Type=notify + sd_notify(READY=1) after bind/verification makes socket
 #   readiness explicit; Restart is bounded (5 starts / 60 s, no restart on
 #   configuration errors exit 2).
+#
+# WEM-M4-05 StateDirectory finding: do NOT use StateDirectory= for the broker
+# or its backup tree. systemd resets ownership of StateDirectory contents to
+# User=/Group= on every start, which recursively changes root:root 0600 backup
+# files to root:wem. The installer pre-creates /var/lib/wem-broker as
+# root:root 0700; the broker creates /var/lib/wem-broker/backups (root:root
+# 0700) and backup files (root:root 0600) itself and verifies them fail-closed.
 [Unit]
 Description=WEM privileged config broker (single managed Mihomo YAML; NOT PRODUCTION QUALIFIED)
 After=local-fs.target
@@ -37,8 +44,6 @@ RestartSec=2s
 RestartPreventExitStatus=2
 TimeoutStartSec=15s
 TimeoutStopSec=10s
-StateDirectory=wem-broker
-StateDirectoryMode=0700
 RuntimeDirectory=wem
 RuntimeDirectoryMode=0755
 UMask=0077
@@ -55,7 +60,7 @@ ProtectClock=true
 PrivateDevices=true
 PrivateTmp=true
 ReadOnlyPaths=/opt/wem /etc/wem
-ReadWritePaths=/etc/mihomo
+ReadWritePaths=/etc/mihomo /var/lib/wem-broker
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=true
 RestrictSUIDSGID=true

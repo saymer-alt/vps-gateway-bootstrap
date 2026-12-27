@@ -165,6 +165,35 @@ data migration needed). Apply on a host that already runs the M4-03 broker/MVP-4
    schema and SQLite schema are unchanged; preserve broker backups for analysis. Mihomo
    itself is untouched.
 
+## 5c. M4-05 StateDirectory finding fix (same version `0.4.0-mvp4`)
+
+The M4-05 package keeps database schema 3 and config schema 2 (no new config fields; no
+data migration needed). It changes the broker unit and backup metadata contract:
+
+1. Stop the broker and WEM timers (never stop Mihomo): `sudo systemctl stop
+   wem-config-broker.service wem-maintenance.timer`.
+2. Pre-create the broker state root as `root:root 0700` and repair the previous
+   `StateDirectory=wem-broker` directory (`root:wem`) without deleting backups:
+   `sudo install -d -o root -g root -m 0700 /var/lib/wem-broker` and, if it exists,
+   `sudo chown -R root:root /var/lib/wem-broker`. Verify backup files are `root:root
+   0600` and `/var/lib/wem-broker/backups` is `root:root 0700` when present.
+3. Replace `/opt/wem/` with the M4-05 release after SHA-256 verification, and replace
+   `systemd/wem-config-broker.service` with the canonical unit. The canonical unit has
+   **no `StateDirectory=`** and uses `ReadWritePaths=/etc/mihomo /var/lib/wem-broker`;
+   `Group=wem`, `SupplementaryGroups=root`, `CapabilityBoundingSet=`, `Type=notify`,
+   and the bounded `Restart=on-failure` settings are unchanged. Remove any local
+   `StateDirectory=` line or drop-in from the broker unit.
+4. `sudo systemctl daemon-reload && sudo systemctl start wem-config-broker.service`;
+   then verify socket `root:wem 0660`, `NRestarts=0`, state root `root:root 0700`, and
+   a broker `status` request (hash only).
+5. Run the bounded regression suite (now >199 tests) and a synthetic transactional
+   DRY_RUN; verify a first isolated backup creates `/var/lib/wem-broker/backups`
+   `root:root 0700` and its file `root:root 0600`, and that a broker restart preserves
+   both. Production qualification and `AUTO_MAINTENANCE` remain disabled.
+6. Rollback: stop/disable the broker and WEM timers, restore `/opt/wem.wem-prev` and the
+   previous unit files, `sudo systemctl daemon-reload`. Config and SQLite schemas are
+   unchanged; preserve `/var/lib/wem-broker/` backups for analysis. Mihomo is untouched.
+
 ## 6. Package checksum
 
 Verify `wem-0.4.0-mvp4.tar.gz` against its published SHA-256 before extraction. The

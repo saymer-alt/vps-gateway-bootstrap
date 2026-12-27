@@ -9,10 +9,11 @@ Status: implementation record for laboratory/integration qualification.
 | Item | Contract | Verified |
 |---|---|---|
 | Python | 3.8+ (syntax/stdlib compatible with 3.8) | Python 3.8.13 on `MT-03122437AA` |
-| Python 3.12 | Ubuntu 24.04 default runtime, expected only | **NOT_TESTED** (interpreter not installed on this host) |
-| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 199/199 tests both |
+| Python 3.12 | Ubuntu 24.04 default runtime, expected only | 3.12.16 standalone + PyYAML 6.0.1 pure: 204/204 OK (local runtime) |
+| Python 3.13 | Independent acceptance runtime | 3.13.18 standalone + PyYAML 6.0.1 pure: 204/204 OK; bounded 204/204 PASS (local runtime) |
+| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; Python 3.8/3.12/3.13 204/204 OK |
 | Ubuntu 24.04 package | `python3-yaml` 6.0.1-2build2 (packages.ubuntu.com/noble) | package version confirmed; no global pip and no `--break-system-packages` used |
-| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`, AF_UNIX broker socket) | 199/199 regression tests |
+| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`, AF_UNIX broker socket) | 204/204 regression tests |
 
 Installation of the YAML dependency uses the distribution package manager only, for example
 `sudo apt-get install python3-yaml` on Ubuntu 24.04 (package version 6.0.1-2build2) or the
@@ -33,14 +34,23 @@ YAML is unaffected).
   `PrivateDevices=true`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute=true`,
   `CapabilityBoundingSet=`, `NoNewPrivileges=true`, `Restart=on-failure`, `RestartSec=2s`,
   `RestartPreventExitStatus=2`, `StartLimitIntervalSec=60`, `StartLimitBurst=5`,
-  `TimeoutStartSec=15s`, `StateDirectory=wem-broker 0700`, `ReadWritePaths` = managed
-  config directory), socket `/run/wem/config-broker.sock` (`0660 root:wem`, peer uid
-  checked; bind verifies uid/gid/mode and removes failed socket; `sd_notify(READY=1)`
-  after bind). `Group=wem` avoids CAP_CHOWN on socket gid; `SupplementaryGroups=root`
+  `TimeoutStartSec=15s`, `ReadWritePaths=/etc/mihomo /var/lib/wem-broker`), socket
+  `/run/wem/config-broker.sock` (`0660 root:wem`, peer uid checked; bind verifies
+  uid/gid/mode and removes failed socket; `sd_notify(READY=1)` after bind).
+  `Group=wem` avoids CAP_CHOWN on socket gid; `SupplementaryGroups=root`
   lets root-owned temp/backup files be chgrp'd to `root:root` without CAP_CHOWN
   (kernel-verified; see `docs/qualification-pilot-m4-04.md`).
+  The broker unit must **not** use `StateDirectory=` (WEM-M4-05 finding: systemd
+  recursively resets ownership of `StateDirectory` contents to `User=/Group=` at each
+  start, changing `root:root` backups to `root:wem`; the EE isolated Q1 reproduced
+  `CONFIG_EXTERNAL_OWNER`). The installer pre-creates the broker state root:
+  `sudo install -d -o root -g root -m 0700 /var/lib/wem-broker` (must already exist
+  before broker start because `ReadWritePaths` refers to it).
   Broker backups live in `/var/lib/wem-broker/backups` (`root:root 0700`, files
-  `root:root 0600`).
+  `root:root 0600`); the broker creates/chmods them itself and `load_backup` rejects
+  wrong owner/group/mode (`ROLLBACK_BACKUP_METADATA`). Restart, reinstall and unit
+  upgrades never call `chown` on this tree; OWNER repairs external ownership changes
+  explicitly and restarts the broker.
 - Atomic write contract (M4-04): full write with short-write/EINTR handling; fchmod/fchown
   fail closed before replace; fstat uid/gid/mode verification; temp size+SHA-256
   verification; fsync; final CAS immediately before `os.replace`; strict directory fsync;
@@ -91,6 +101,8 @@ routes unchanged), WARPScout v0.19.0 sandbox qualification PASS (official binary
 `43bcae80…2cebc80`; bwrap + no capabilities + no TUN + AF_UNIX/AF_INET/AF_INET6 seccomp
 + NoNewPrivileges + read-only system; `MemoryDenyWriteExecute=yes` SIGSEGV reproduced).
 Python 3.12 runtime remains **NOT_TESTED** (interpreter absent on host).
+
+Final qualification (`WEM-M4-05`): whole suite **204/204 OK** on Python 3.8.13 (host PyYAML), Python 3.8.13 with PyYAML 6.0.1 pure (`ResourceWarning` as error also 204/204), Python 3.12.16 and Python 3.13.18 with PyYAML 6.0.1 pure; bounded runner 204/204 PASS on all three (0 timeouts, 0 orphans; Python 3.13 total 28.886 s, slowest 1.197 s). Python 3.13.5 timeout of the independent environment was not reproduced; the runner now fails on any per-test timeout/orphan. Real Mihomo v1.19.36 loopback lab **7/7 scenarios PASS** (commit, rollback after reload, interrupted recovery, external edit blocked, full chain commit/rollback, broker full chain commit; routes unchanged). UDP handshake is verified, **not** full WARP traffic. StateDirectory probe PASS (unit has no `StateDirectory=`; first backup `0700`/`0600`; restart/reinstall preserve; ownership drift rejected and directory repaired).
 
 Production findings and atomic write hardening evidence (`WEM-M4-04`): whole suite
 **199/199 OK** (189 preserved + 10 M4-04 tests; Python 3.8.13; PyYAML 6.0.1 also

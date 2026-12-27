@@ -255,6 +255,10 @@ class ConfigFileAdapter:
             raise TransactionError("ROLLBACK_BACKUP_SYMLINK", "backup file must not be a symlink")
         if not stat.S_ISREG(st.st_mode):
             raise TransactionError("ROLLBACK_BACKUP_MISSING", "backup file is not regular")
+        if (st.st_uid != self.owner_uid or st.st_gid != self.owner_gid
+                or stat.S_IMODE(st.st_mode) != 0o600):
+            raise TransactionError("ROLLBACK_BACKUP_METADATA",
+                                   "backup file ownership or mode is invalid")
         if st.st_size > self.max_bytes:
             raise TransactionError("ROLLBACK_BACKUP_CORRUPT", "backup file exceeds the size limit")
         flags = os.O_RDONLY

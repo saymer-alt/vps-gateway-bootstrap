@@ -107,6 +107,17 @@ MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
   regression tests (total 199) and an isolated synthetic-YAML broker qualification under
   real systemd user-manager sandbox + capability-free user namespace. See
   `docs/qualification-pilot-m4-04.md`; `PRODUCTION_QUALIFIED=false`.
+- Final qualification and integration readiness (`WEM-M4-05`): the broker unit no
+  longer uses systemd `StateDirectory=` for the backup tree. Proven production
+  finding: systemd recursively reset ownership of `StateDirectory` contents to
+  `User=/Group=`, changing `root:root` backups to `root:wem` and causing
+  `CONFIG_EXTERNAL_OWNER`; the unit now uses `ReadWritePaths=/etc/mihomo
+  /var/lib/wem-broker` with `/var/lib/wem-broker` pre-created `root:root 0700`,
+  and the broker creates/verifies backups `root:root 0700`/`0600`. `load_backup`
+  rejects wrong owner/group/mode (`ROLLBACK_BACKUP_METADATA`). Independent
+  Python 3.12/3.13 regression, full lab auto-repair qualification, main integration
+  candidate and deployment/upgrade/rollback guidance are in this release package;
+  `PRODUCTION_QUALIFIED=false`, `AUTO_MAINTENANCE` disabled.
 
 ## Limitations and generation caveat
 

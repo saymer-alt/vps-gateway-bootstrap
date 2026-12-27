@@ -645,9 +645,13 @@ class M403PackagingTests(unittest.TestCase):
             "StartLimitIntervalSec=60", "StartLimitBurst=5", "TimeoutStartSec=15s",
             "NoNewPrivileges=true", "CapabilityBoundingSet=", "ProtectSystem=strict",
             "ProtectHome=true", "RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=true",
-            "StateDirectory=wem-broker", "ReadWritePaths=/etc/mihomo",
+            "ReadWritePaths=/etc/mihomo /var/lib/wem-broker",
         ):
             self.assertIn(needle, broker, needle)
+        broker_directives = "\n".join(
+            line for line in broker.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("StateDirectory=", broker_directives)
+        self.assertNotIn("StateDirectoryMode=", broker_directives)
         launcher = os.path.join(wem_root, "libexec", "wem-config-broker.py")
         self.assertTrue(os.path.isfile(launcher))
         with open(launcher, encoding="utf-8") as fh:
