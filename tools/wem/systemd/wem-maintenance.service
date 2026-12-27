@@ -1,5 +1,17 @@
+# WEM transactional maintenance — one bounded cycle (DRY_RUN by default;
+# AUTO_MAINTENANCE requires explicit maintenance.mode/auto_maintenance_enabled
+# and a separate OWNER GO). NOT PRODUCTION QUALIFIED.
+#
+# Exit code semantics: 0 = success/no action; 3 = diagnostic finding / blocked
+# plan (normal completion via SuccessExitStatus); 4 = transaction or manual
+# recovery block (visible failure); 5 = storage failure; 2 = config/usage error.
+#
+# WARPScout v0.19.0 qualification (WEM-M4-03): the official binary crashes with
+# SIGSEGV when MemoryDenyWriteExecute=yes is active, so this unit intentionally
+# does NOT enable MemoryDenyWriteExecute. Keep the remaining hardening and do
+# not re-enable it for units that execute WARPScout.
 [Unit]
-Description=WEM DRY_RUN maintenance diagnostic cycle (no automatic changes; NOT PRODUCTION QUALIFIED)
+Description=WEM maintenance cycle (DRY_RUN / explicit AUTO_MAINTENANCE; NOT PRODUCTION QUALIFIED)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,15 +19,21 @@ Wants=network-online.target
 Type=oneshot
 User=wem
 Group=wem
-ExecStart=/usr/bin/python3 -m wem maintenance dry-run --config /etc/wem/wem.json --json
+WorkingDirectory=/opt/wem
+Environment=PYTHONPATH=/opt/wem
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m wem maintenance run --config /etc/wem/wem.json --json
 SuccessExitStatus=0 3
 Restart=no
 TimeoutStartSec=600s
+TimeoutStopSec=15s
 UMask=0077
 StateDirectory=wem
 StateDirectoryMode=0700
 NoNewPrivileges=true
 CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=true
 ProtectHostname=true
@@ -24,4 +42,4 @@ ReadOnlyPaths=/etc/wem /opt/wem
 PrivateTmp=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=true
-MemoryDenyWriteExecute=true
+SyslogIdentifier=wem-maintenance

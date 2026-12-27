@@ -422,7 +422,11 @@ class MaintenanceTests(unittest.TestCase):
             service = fh.read()
         self.assertIn("OnCalendar=*-*-* 04:00:00", timer)
         self.assertIn("Unit=wem-maintenance.service", timer)
-        self.assertIn("maintenance dry-run", service)
+        # M4-03: the maintenance unit runs the transactional maintenance entrypoint;
+        # with mode=DRY_RUN it only validates/persists DRY_RUN_VALIDATED and never
+        # mutates configuration or calls Mihomo apply/reload. AUTO_MAINTENANCE still
+        # requires explicit mode/auto_maintenance_enabled and a separate OWNER GO.
+        self.assertIn("maintenance run", service)
         self.assertIn("SuccessExitStatus=0 3", service)
 
     # M3-T03 unknown on ambiguous generation/API unavailable; no failure/plan.

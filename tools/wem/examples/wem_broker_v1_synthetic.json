@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "socket_path": "/run/wem/config-broker.sock",
+  "socket_mode": 432,
+  "socket_group": "wem",
+  "allowed_uid": 999,
+  "config_path": "/etc/mihomo/config.yaml",
+  "proxy_name": "WARP-WG-SYNTH-1",
+  "backup_dir": "/var/lib/wem-broker/backups",
+  "owner_uid": 0,
+  "owner_gid": 0,
+  "max_config_bytes": 4194304
+}

@@ -23,8 +23,11 @@ class SafetyTripwireTests(unittest.TestCase):
         forbidden_modules = {"socket", "http", "subprocess", "requests", "ssl", "ftplib", "smtplib"}
         forbidden_calls = {"system", "popen", "spawn", "execv", "execl", "eval", "exec"}
         # Network imports are allowed only in http_client.py; subprocess imports only in
-        # the bounded Scout runner. All other production modules remain network/process-free.
+        # the bounded Scout runner. M4-03 adds a locally restricted AF_UNIX config broker
+        # socket in config_broker.py (verified below to reference AF_UNIX only, no
+        # AF_INET/AF_INET6/HTTP). All other production modules remain network-free.
         network_allowed_files = {"http_client.py"}
+        unix_socket_allowed_files = {"config_broker.py"}
         subprocess_allowed_files = {"scout_runner.py"}
         for path in self._py_files():
             base = os.path.basename(path)
@@ -36,6 +39,8 @@ class SafetyTripwireTests(unittest.TestCase):
                         top = alias.name.split(".")[0]
                         if top == "subprocess":
                             self.assertIn(base, subprocess_allowed_files, path)
+                        elif top == "socket":
+                            self.assertIn(base, unix_socket_allowed_files, path)
                         elif not (base in network_allowed_files and top == "http"):
                             self.assertNotIn(top, forbidden_modules, path)
                         if top == "urllib":
@@ -45,6 +50,8 @@ class SafetyTripwireTests(unittest.TestCase):
                     top = mod.split(".")[0]
                     if top == "subprocess":
                         self.assertIn(base, subprocess_allowed_files, path)
+                    elif top == "socket":
+                        self.assertIn(base, unix_socket_allowed_files, path)
                     elif not (base in network_allowed_files and top == "http"):
                         self.assertNotIn(top, forbidden_modules, path)
                     if top == "urllib":
@@ -148,6 +155,13 @@ class SafetyTripwireTests(unittest.TestCase):
             base = os.path.basename(path)
             with open(path, "r", encoding="utf-8") as fh:
                 text = fh.read()
+            if base == "config_broker.py":
+                # M4-03: local privileged broker is restricted to AF_UNIX IPC only.
+                self.assertIn("AF_UNIX", text)
+                self.assertNotIn("AF_INET", text)
+                self.assertNotIn("AF_PACKET", text)
+                self.assertNotIn("http.client", text)
+                self.assertNotIn("HTTPSConnection", text)
             if base not in yaml_allowed_files:
                 self.assertNotRegex(text, r"(?m)^\s*(import|from)\s+yaml\b")
             if base == "yaml_config.py":

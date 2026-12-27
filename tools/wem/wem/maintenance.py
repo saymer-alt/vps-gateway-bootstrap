@@ -1,5 +1,6 @@
 """WEM MVP-3 DRY_RUN maintenance decision engine, active diagnostics and planner."""
 import hashlib
+import ipaddress
 import json
 import os
 import time
@@ -38,6 +39,62 @@ OBSERVATION_ONLY_REASONS = {
     "DIRECT-AWG": "DIRECT_AWG_REQUIRES_QUALIFICATION",
     "DIALER-WG": "NESTED_PATH_OBSERVATION_ONLY",
 }
+
+
+def _canonical_endpoint(server, port):
+    if not isinstance(server, str) or not server or type(port) is not int:
+        return None
+    try:
+        ip = ipaddress.ip_address(server)
+    except ValueError:
+        return None
+    if port < 1 or port > 65535:
+        return None
+    if ip.version == 6:
+        return "[%s]:%d" % (ip.compressed, port)
+    return "%s:%d" % (ip.compressed, port)
+
+
+def effective_active_endpoint(conn, config, entry):
+    """Current endpoint used for active confirmation (M4-03 orchestration continuity).
+
+    After a committed replacement the operator config `active_endpoint` is stale.
+    The durable transaction journal is authoritative for the last committed or
+    rolled-back endpoint; without a transaction the configured value is used.
+    """
+    default = getattr(entry, "active_endpoint", None)
+    try:
+        row = conn.execute(
+            "SELECT stage, old_server, old_port, new_server, new_port FROM maintenance_transactions "
+            "WHERE instance_id=? AND proxy_name=? AND stage IN ('COMMITTED','ROLLED_BACK') "
+            "AND outcome IS NOT 'DRY_RUN' ORDER BY transaction_id DESC LIMIT 1",
+            (config.instance_id, entry.name)).fetchone()
+    except Exception:
+        return default
+    if row is None:
+        return default
+    try:
+        if row["stage"] == "COMMITTED":
+            server, port = row["new_server"], row["new_port"]
+        else:
+            server, port = row["old_server"], row["old_port"]
+    except (KeyError, IndexError, TypeError):
+        server, port = None, None
+    canonical = _canonical_endpoint(server, port)
+    return canonical or default
+
+
+def _bounded_timeout(scout_timeout_s, deadline, attempts=1):
+    """Per-attempt timeout fitting the remaining wall-clock cycle budget (or None)."""
+    if deadline is None:
+        return int(scout_timeout_s)
+    remaining = deadline - time.monotonic()
+    if remaining <= 2:
+        return None
+    per_attempt = int((remaining - 1) / max(1, int(attempts)))
+    if per_attempt < 1:
+        per_attempt = 1
+    return max(1, min(int(scout_timeout_s), per_attempt))
 
 
 def _fp(config):
@@ -83,6 +140,7 @@ def _passive_states(conn, config, now_ns):
             "entry": entry, "health_state": metrics["state"], "reason_codes": list(metrics["reason_codes"]),
             "generation_uid": gen_uid, "generation_known": gen_known, "ambiguous": ambiguous,
             "api_available": api_available, "api_error_code": server_error, "metrics": metrics,
+            "effective_active_endpoint": effective_active_endpoint(conn, config, entry),
         })
     return result
 
@@ -202,7 +260,7 @@ def _candidate_from_row(row, now_ns):
     return c
 
 
-def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
+def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=None):
     """Discovery after confirmation, candidate repeated verification, DRY_RUN plan."""
     entry = snap["entry"]
     active_records = []
@@ -212,9 +270,16 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
     if snap["health_state"] == "HEALTHY":
         return {"status": "BLOCKED", "plan_apply_allowed": False, "automatic_changes_allowed": False,
                 "reason_codes": ["HEALTHY_NO_LATENCY_REPLACEMENT"]}, active_records
+    discover_timeout = _bounded_timeout(
+        mcfg.scout_timeout_s, deadline, attempts=1 + max(0, min(3, int(mcfg.scout_retries))))
+    if discover_timeout is None:
+        return {"status": "NO_SUITABLE_CANDIDATE", "plan_apply_allowed": False,
+                "automatic_changes_allowed": False,
+                "reason_codes": ["NO_SUITABLE_CANDIDATE", "CYCLE_TIME_BUDGET_EXHAUSTED"],
+                "candidate_id": None}, active_records
     try:
         discovered = run_scout_discover(
-            exe, mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+            exe, discover_timeout, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
             mcfg.scout_max_candidates, retries=mcfg.scout_retries,
             request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
             account_file=getattr(mcfg, "scout_account_file", None),
@@ -241,11 +306,17 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
     for cid, canonical, ep in new_raw:
         if cid in existing_ids:
             continue
+        per_timeout = _bounded_timeout(
+            mcfg.scout_timeout_s, deadline, attempts=mcfg.active_failure_repeats)
+        if per_timeout is None:
+            if "CYCLE_TIME_BUDGET_EXHAUSTED" not in plan_reasons:
+                plan_reasons.append("CYCLE_TIME_BUDGET_EXHAUSTED")
+            break
         try:
             target_ip, target_port, canonical_target = split_target(canonical)
             ver = run_verification_batch(
                 exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
-                mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+                per_timeout, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
                 request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
                 account_file=getattr(mcfg, "scout_account_file", None),
                 stream_json=getattr(mcfg, "scout_stream_json", False),
@@ -320,7 +391,7 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
     }, active_records
 
 
-def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
+def run_maintenance_dry_run(config, now_ns=None, scout_executable=None, deadline=None):
     if config.schema_version != 2 or config.monitor is None or config.storage is None or config.maintenance is None:
         raise ConfigError("CONFIG_SCHEMA_VERSION", "maintenance requires schema version 2 with maintenance section")
     mcfg = config.maintenance
@@ -333,6 +404,8 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
     if now_ns is None:
         now_ns = time.time_ns()
     now_ns = int(now_ns)
+    if deadline is None:
+        deadline = time.monotonic() + float(getattr(mcfg, "cycle_time_budget_s", 480))
     parent = os.path.dirname(config.storage.lock_path)
     if parent and not os.path.isdir(parent):
         try:
@@ -374,18 +447,26 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
             prev = prev_states[entry.name]
             state, need_verify, need_plan = _transition(prev, snap, mcfg, now_ns, common_guard_active)
             if need_verify:
-                try:
-                    target_ip, target_port, canonical_target = split_target(getattr(entry, "active_endpoint", None))
-                    ver = run_verification_batch(
-                        exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
-                        mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
-                        request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
-                        account_file=getattr(mcfg, "scout_account_file", None),
-                        stream_json=getattr(mcfg, "scout_stream_json", False),
-                    )
-                except ScoutError as exc:
+                per_timeout = _bounded_timeout(
+                    mcfg.scout_timeout_s, deadline, attempts=mcfg.active_failure_repeats)
+                if per_timeout is None:
                     ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
-                           "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
+                           "attempts_success": 0, "attempts_done": 0,
+                           "error_code": "CYCLE_TIME_BUDGET_EXHAUSTED"}
+                else:
+                    try:
+                        target_ip, target_port, canonical_target = split_target(
+                            snap.get("effective_active_endpoint") or getattr(entry, "active_endpoint", None))
+                        ver = run_verification_batch(
+                            exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
+                            per_timeout, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+                            request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
+                            account_file=getattr(mcfg, "scout_account_file", None),
+                            stream_json=getattr(mcfg, "scout_stream_json", False),
+                        )
+                    except ScoutError as exc:
+                        ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
+                               "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
                 active_records.append({
                     "proxy_name": entry.name, "candidate_id": None, "generation_uid": snap["generation_uid"],
                     "observed_at_ns": now_ns, "source": "maintenance.active.current", "check_kind": "current",
@@ -428,7 +509,8 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
                     plan = {"status": "BLOCKED", "plan_apply_allowed": False,
                             "automatic_changes_allowed": False, "reason_codes": ["GENERATION_UNKNOWN"], "candidate_id": None}
                 else:
-                    plan, extra_records = _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns)
+                    plan, extra_records = _plan_for_failure(
+                        config, mcfg, exe, snap, candidates_map, now_ns, deadline=deadline)
                     active_records.extend(extra_records)
             elif state["state"] == "COOLDOWN":
                 plan = {"status": "BLOCKED", "plan_apply_allowed": False,

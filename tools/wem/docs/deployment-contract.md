@@ -10,9 +10,9 @@ Status: implementation record for laboratory/integration qualification.
 |---|---|---|
 | Python | 3.8+ (syntax/stdlib compatible with 3.8) | Python 3.8.13 on `MT-03122437AA` |
 | Python 3.12 | Ubuntu 24.04 default runtime, expected only | **NOT_TESTED** (interpreter not installed on this host) |
-| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 177/177 tests both |
+| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 189/189 tests both |
 | Ubuntu 24.04 package | `python3-yaml` 6.0.1-2build2 (packages.ubuntu.com/noble) | package version confirmed; no global pip and no `--break-system-packages` used |
-| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`) | 177/177 regression tests |
+| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`, AF_UNIX broker socket) | 189/189 regression tests |
 
 Installation of the YAML dependency uses the distribution package manager only, for example
 `sudo apt-get install python3-yaml` on Ubuntu 24.04 (package version 6.0.1-2build2) or the
@@ -26,14 +26,29 @@ YAML is unaffected).
 - `/opt/wem` read-only code; `/etc/wem` `0750 root:wem`; config/secret `0640 root:wem`;
   `/var/lib/wem` `0700 wem:wem`; SQLite/WAL/SHM and lock `0600`; backups `0600` in `0700`;
   systemd templates in `systemd/` (oneshot, hardening, loopback-only, `SuccessExitStatus=0 3`).
+- M4-03 privilege separation (preferred for production root `0600` Mihomo YAML):
+  `/etc/wem/wem-broker.json` (`root:root 0600`), `/opt/wem/libexec/wem-config-broker.py`
+  (`root:root 0755`), `wem-config-broker.service` (root, `ProtectSystem=strict`,
+  `ProtectHome=true`, `PrivateDevices=true`, `RestrictAddressFamilies=AF_UNIX`,
+  `MemoryDenyWriteExecute=true`, `CapabilityBoundingSet=`, `NoNewPrivileges=true`,
+  `StateDirectory=wem-broker 0700`, `ReadWritePaths` = managed config directory),
+  socket `/run/wem/config-broker.sock` (`0660 root:wem`, peer uid checked).
+  Broker backups live in `/var/lib/wem-broker/backups` (`root 0700`, files `0600`).
+- `wem-maintenance.service` executes `maintenance run` with `WorkingDirectory=/opt/wem`
+  and `PYTHONPATH=/opt/wem`; **no `MemoryDenyWriteExecute`** because official WARPScout
+  v0.19.0 crashes with SIGSEGV under it (WEM-M4-03 qualification). `TimeoutStartSec=600s`,
+  `TimeoutStopSec=15s`, `maintenance.cycle_time_budget_s` default 480 bounds Scout work.
 - SQLite schema `PRAGMA user_version=3`; transactional migration v1/v2→v3 preserves
   history; backup/rollback procedure is in `docs/mvp4-upgrade-guide.md`.
 - `MONITOR_ONLY` default; `maintenance dry-run` is the MVP-3 active diagnostic/planning
   workflow (WARPScout checks/discovery allowed, no Mihomo mutation); `maintenance run` with
   `DRY_RUN` validates the transaction candidate/diff without config write, backup, Mihomo
   reload or functional API probe (active Scout diagnostics used by planning remain allowed).
+  With `transaction.broker_socket` set, `maintenance run` DRY_RUN uses broker `preview`
+  only and never reads/writes the root config file from WEM.
 - `AUTO_MAINTENANCE` is prohibited on production without separate OWNER GO; `transaction`
   section is optional and explicit; production automatic changes remain disabled.
+  Detailed OWNER commands: `docs/qualification-pilot-m4-03.md`.
 
 ## Reproducible verification
 
@@ -52,6 +67,15 @@ Integration qualification evidence (`WEM-M4-02`): whole suite **177/177 OK**
 run **177/177 OK**, no orphan processes after suite (`ps` scan). Real official Mihomo
 v1.19.36 laboratory executed only on loopback without root/TUN/routing changes; system
 route tables were fingerprinted unchanged.
+
+Production qualification preparation evidence (`WEM-M4-03`): whole suite **189/189 OK**
+(177 preserved + 12 M4-03 tests; Python 3.8.13), bounded runner and PyYAML 6.0.1
+pure-Python run **189/189 OK**, real Mihomo v1.19.36 loopback lab **7/7 scenarios PASS**
+(4 prior scenarios + full chain commit, full chain rollback, broker full chain commit;
+routes unchanged), WARPScout v0.19.0 sandbox qualification PASS (official binary SHA-256
+`43bcae80…2cebc80`; bwrap + no capabilities + no TUN + AF_UNIX/AF_INET/AF_INET6 seccomp
++ NoNewPrivileges + read-only system; `MemoryDenyWriteExecute=yes` SIGSEGV reproduced).
+Python 3.12 runtime remains **NOT_TESTED** (interpreter absent on host).
 
 ### Timeout investigation and hardening
 

@@ -1,0 +1,50 @@
+# WEM privileged config broker — root-owned, single managed Mihomo YAML.
+# NOT PRODUCTION QUALIFIED until OWNER installs it after the M4-03 acceptance.
+#
+# The broker performs only strict inspection, endpoint-only YAML patch, atomic
+# write/restore and 0600 backups for the ONE config path configured in
+# /etc/wem/wem-broker.json. WEM (user wem) stays unprivileged and talks to it
+# over AF_UNIX with SO_PEERCRED (allowed_uid) enforcement. Adjust
+# ReadWritePaths to the directory of transaction.config_path on the host.
+[Unit]
+Description=WEM privileged config broker (single managed Mihomo YAML; NOT PRODUCTION QUALIFIED)
+After=local-fs.target
+Before=wem-maintenance.timer
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /opt/wem/libexec/wem-config-broker.py --config /etc/wem/wem-broker.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=10s
+StateDirectory=wem-broker
+StateDirectoryMode=0700
+RuntimeDirectory=wem
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+PrivateDevices=true
+PrivateTmp=true
+ReadOnlyPaths=/opt/wem /etc/wem
+ReadWritePaths=/etc/mihomo
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SyslogIdentifier=wem-config-broker

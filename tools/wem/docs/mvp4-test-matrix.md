@@ -1,9 +1,10 @@
 # WEM MVP-4 Test Matrix (synthetic/loopback/temp DB only)
 
 All 154 existing MVP-1..MVP-3 regression tests are preserved (version/schema
-assertions updated to `0.4.0-mvp4` / schema 3). 23 new tests were added
+assertions updated to `0.4.0-mvp4` / schema 3). 23 new tests were added at M4-01
 (`tests/test_mvp4_yaml.py`, `tests/test_mvp4_transaction.py`, helpers in
-`tests/helpers_m4.py`). Total: **177 tests OK on Python 3.8.13**.
+`tests/helpers_m4.py`); 12 more were added at WEM-M4-03 (`tests/test_mvp4_m4_03.py`).
+Total in M4-03: **189 tests OK on Python 3.8.13** (M4-02 baseline was 177).
 
 | Requirement | Test(s) |
 |---|---|
@@ -44,3 +45,20 @@ Mihomo v1.19.36 binary was not present on the host (`NOT_TESTED`).
 | MVP-3 → MVP-4 compatibility | `test_mvp3_maintenance` DRY_RUN active diagnostics preserved; transaction DRY_RUN test asserts Scout activity while Mihomo API requests are zero and config unchanged; transaction contract documents Maintenance DRY_RUN vs Transaction DRY_RUN; SQLite schema 2→3 migration enhanced to preserve all operational tables and verified on standalone synthetic schema-2 copy |
 | Standalone pilot package | `wem-0.4.0-mvp4.tar.gz`: deterministic double build, 52 files; upgrade guide, dependency installation, SQLite backup/migration, config validation, MONITOR_ONLY default, maintenance DRY_RUN, systemd templates, rollback section; upgrade test on synthetic schema-2 copy verified version 3, quick_check ok, all counts/history preserved, maintenance DRY_RUN runs, MVP-3 rollback release SHA matches and schema-2 restored DB opens in MVP-3 |
 | Upstream network incident backlog | `docs/regression-backlog.md` adds `POSSIBLE_UPSTREAM_NETWORK_INCIDENT`, independent direct-network controls, endpoint-vs-shared-upstream separation; backlog only, no real IP/operational evidence |
+
+## WEM-M4-03 production qualification preparation (added)
+
+| Requirement | Test(s) / evidence |
+|---|---|
+| Privileged config broker: AF_UNIX peer uid, target match, preview, backup, CAS apply, restore allowed-current gate, path traversal / missing backup / external edit, no config/secrets in responses | `test_mvp4_m4_03.ConfigBrokerTests.test_preview_backup_apply_restore_cas_and_no_secrets`, `test_external_edit_cas_missing_backup_traversal_and_errors`, `test_peer_uid_is_enforced`, `test_broker_config_validation_and_adapter_status_mismatch`; `test_safety` asserts `config_broker.py` references AF_UNIX only (no AF_INET/AF_PACKET/http) |
+| Broker adapter commit / rollback / crash recovery | `test_mvp4_m4_03...test_broker_auto_commit_rollback_and_recovery` |
+| Full autonomous chain DETECTION → CONFIRMATION → DISCOVERY → QUALIFICATION → PLAN → APPLY → VERIFY → COMMIT | `test_mvp4_m4_03.FullChainTests.test_full_chain_detection_confirmation_discovery_qualification_plan_apply_verify_commit` (asserts scout call order, journal stages, active_verifications, candidate SUITABLE, generation advance) |
+| Full chain rollback | `test_mvp4_m4_03...test_full_chain_rollback_restores_original_and_effective_endpoint` |
+| Post-commit effective endpoint continuity + daily limit | `test_mvp4_m4_03...test_confirmation_after_commit_uses_new_endpoint_and_daily_limit_blocks` |
+| AWG / DIALER observation-only (never planned/scanned) | `test_mvp4_m4_03...test_observation_only_profiles_are_never_planned_or_scanned` |
+| Cycle time budget | `test_mvp4_m4_03...test_cycle_time_budget_stops_planning` |
+| Config v4/broker example validation | `test_mvp4_m4_03...test_config_v4_example_and_validation` |
+| Systemd units + broker launcher packaging | `test_mvp4_m4_03.M403PackagingTests`; updated `test_mvp3_maintenance.test_T21_dry_run_no_mutation_and_templates` |
+| WARPScout v0.19.0 sandbox qualification | `lab/warpscout_qualification.py` → `evidence/warpscout-systemd-qualification.json` (official binary SHA-256, bwrap + empty caps + no TUN + families seccomp + NoNewPrivileges + read-only + account hash unchanged + bounded timeout/orphan cleanup; `MemoryDenyWriteExecute=yes` SIGSEGV finding) |
+| Real Mihomo v1.19.36 full orchestration + broker lab | `lab/mihomo_wem_lab.py` 7 scenarios PASS (4 prior + full_chain_commit, full_chain_rollback, broker_full_chain_commit; handshake proof; routes unchanged) |
+| Test environments | Python 3.8.13 full suite 189/189; bounded runner 189/189 PASS 0 timeouts/0 orphans; PyYAML 6.0.1 pure-Python 189/189; Python 3.12 absent `NOT_TESTED` |

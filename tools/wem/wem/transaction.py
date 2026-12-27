@@ -9,10 +9,11 @@ import json
 import os
 import time
 
-from .apply_adapter import ManagedConfigAdapter
+from .apply_adapter import build_managed_adapter
 from .config import ConfigError
 from .maintenance import (
     OBSERVATION_ONLY_REASONS,
+    _bounded_timeout,
     _candidate_from_row,
     _fp,
     _passive_states,
@@ -60,7 +61,6 @@ from .storage import (
     upsert_maintenance_state,
     write_transaction,
 )
-from .yaml_config import patch_proxy_endpoint
 
 SEC = 1000000000
 
@@ -199,7 +199,7 @@ def _block_manual_recovery(config, tx_id, instance_id, proxy_name, now_ns, reaso
         close_db(conn)
 
 
-def _evaluate_cycle(config, now_ns, exe):
+def _evaluate_cycle(config, now_ns, exe, deadline=None):
     """Phase 1 evaluation copied from MVP-3 DRY_RUN, without holding a DB transaction."""
     conn = _open_read(config)
     try:
@@ -222,18 +222,26 @@ def _evaluate_cycle(config, now_ns, exe):
         prev = prev_states[entry.name]
         state, need_verify, need_plan = _transition(prev, snap, mcfg, now_ns, common_guard_active)
         if need_verify:
-            try:
-                target_ip, target_port, canonical_target = split_target(getattr(entry, "active_endpoint", None))
-                ver = run_verification_batch(
-                    exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
-                    mcfg.scout_timeout_s, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
-                    request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
-                    account_file=getattr(mcfg, "scout_account_file", None),
-                    stream_json=getattr(mcfg, "scout_stream_json", False),
-                )
-            except ScoutError as exc:
+            per_timeout = _bounded_timeout(
+                mcfg.scout_timeout_s, deadline, attempts=mcfg.active_failure_repeats)
+            if per_timeout is None:
                 ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
-                       "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
+                       "attempts_success": 0, "attempts_done": 0,
+                       "error_code": "CYCLE_TIME_BUDGET_EXHAUSTED"}
+            else:
+                try:
+                    target_ip, target_port, canonical_target = split_target(
+                        snap.get("effective_active_endpoint") or getattr(entry, "active_endpoint", None))
+                    ver = run_verification_batch(
+                        exe, target_ip, target_port, canonical_target, mcfg.active_failure_repeats,
+                        per_timeout, mcfg.scout_max_stdout_bytes, mcfg.scout_max_stderr_bytes,
+                        request_timeout_s=getattr(mcfg, "scout_request_timeout_s", 2),
+                        account_file=getattr(mcfg, "scout_account_file", None),
+                        stream_json=getattr(mcfg, "scout_stream_json", False),
+                    )
+                except ScoutError as exc:
+                    ver = {"available": False, "attempts_total": mcfg.active_failure_repeats,
+                           "attempts_success": 0, "attempts_done": 0, "error_code": exc.code}
             active_records.append({
                 "proxy_name": entry.name, "candidate_id": None, "generation_uid": snap["generation_uid"],
                 "observed_at_ns": now_ns, "source": "maintenance.active.current", "check_kind": "current",
@@ -276,7 +284,8 @@ def _evaluate_cycle(config, now_ns, exe):
                 plan = {"status": "BLOCKED", "plan_apply_allowed": False,
                         "automatic_changes_allowed": False, "reason_codes": ["GENERATION_UNKNOWN"], "candidate_id": None}
             else:
-                plan, extra_records = _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns)
+                plan, extra_records = _plan_for_failure(
+                    config, mcfg, exe, snap, candidates_map, now_ns, deadline=deadline)
                 active_records.extend(extra_records)
         elif state["state"] == "COOLDOWN":
             plan = {"status": "BLOCKED", "plan_apply_allowed": False,
@@ -465,8 +474,11 @@ def _recover_locked(config, now_ns, adapter, hook=None):
                 try:
                     if not tx.get("backup_path"):
                         raise TransactionError("ROLLBACK_BACKUP_MISSING", "backup path is missing")
-                    backup_bytes = adapter.load_backup(tx["backup_path"], tx["original_sha256"])
-                    adapter.restore_backup(backup_bytes, tx["original_sha256"], mode=None)
+                    allowed_current = [tx["original_sha256"]]
+                    if tx.get("candidate_sha256"):
+                        allowed_current.append(tx["candidate_sha256"])
+                    adapter.restore_from_backup(
+                        tx["backup_path"], tx["original_sha256"], allowed_current, mode=None)
                     if adapter.read_sha256() != tx["original_sha256"]:
                         raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
                     if reload_requested:
@@ -529,7 +541,7 @@ def recover_transactions(config, now_ns=None, adapter=None):
                         break
             finally:
                 close_db(conn)
-            adapter = ManagedConfigAdapter(config, allow_network=need_network)
+            adapter = build_managed_adapter(config, allow_network=need_network)
         results = _recover_locked(config, now_ns, adapter)
         blocked = any(r["outcome"] == "BLOCKED_MANUAL_RECOVERY" for r in results)
         outcome = "BLOCKED_MANUAL_RECOVERY" if blocked else ("RECOVERED" if results else "NOTHING_TO_RECOVER")
@@ -618,12 +630,11 @@ def _check_gate(config, eval_data, now_ns):
             "candidate": candidate, "endpoint": endpoint}
 
 
-def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hook=None):
+def _apply_transaction(config, now_ns, adapter, proxy_name, preview, hook=None):
     tcfg = config.transaction
     instance_id = config.instance_id
-    original_sha = snapshot["sha256"]
-    candidate_text = patch["candidate_text"]
-    candidate_sha = patch["candidate_sha256"]
+    original_sha = preview["original_sha256"]
+    candidate_sha = preview["candidate_sha256"]
     backup_path = None
     backup_sha = None
     ack_status = None
@@ -636,17 +647,17 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
         with write_transaction(conn):
             tx_id = create_transaction(
                 conn, instance_id, proxy_name, "DIRECT-WG", tcfg.config_path,
-                original_sha, candidate_sha, patch["old_server"], patch["old_port"],
-                patch["new_server"], patch["new_port"], "PREPARED", "IN_PROGRESS", "PREPARED", now_ns)
+                original_sha, candidate_sha, preview["old_server"], preview["old_port"],
+                preview["new_server"], preview["new_port"], "PREPARED", "IN_PROGRESS", "PREPARED", now_ns)
             insert_journal_event(conn, tx_id, instance_id, now_ns, "PREPARED",
                                  redact_text("diff=server,port"))
     finally:
         close_db(conn)
     _call_hook(hook, "after_prepared")
 
-    # 2. consistent backup
+    # 2. consistent durable backup (file or privileged broker)
     try:
-        backup_path, backup_sha = adapter.create_backup(snapshot["bytes"], str(tx_id))
+        backup_path, backup_sha = adapter.backup_for_tx(str(tx_id), original_sha)
     except CrashSimulated:
         raise
     except Exception as exc:
@@ -655,9 +666,9 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
                  reason_code=code, finished=True, event_stage="APPLY_ABORTED", detail=code)
         return {"transaction_id": tx_id, "stage": "ABORTED", "outcome": "BLOCKED",
                 "reason_codes": [code], "backup_created": False, "rollback_result": None,
-                "generation_advanced": False, "diff_paths": patch["diff_paths"],
-                "old_server": patch["old_server"], "old_port": patch["old_port"],
-                "new_server": patch["new_server"], "new_port": patch["new_port"],
+                "generation_advanced": False, "diff_paths": preview["diff_paths"],
+                "old_server": preview["old_server"], "old_port": preview["old_port"],
+                "new_server": preview["new_server"], "new_port": preview["new_port"],
                 "reload_ack_status": None, "functional_delay_ms": None, "exit_code": 3}
     conn = _open_write(config)
     try:
@@ -677,8 +688,11 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
     failure_code = None
     tx_result = None
     try:
-        adapter.write_candidate(candidate_text, original_sha, snapshot["mode"], snapshot["uid"], snapshot["gid"])
+        applied_result = adapter.apply_endpoint(
+            str(tx_id), proxy_name, preview["new_server"], preview["new_port"], original_sha)
         applied_write_attempted = True
+        if applied_result.get("candidate_sha256") != candidate_sha:
+            raise TransactionError("CANDIDATE_HASH_MISMATCH", "applied candidate hash does not match preview")
         _call_hook(hook, "after_apply_write")
         _mark_tx(config, tx_id, instance_id, now_ns, stage="APPLIED", event_stage="APPLIED",
                  detail="config_written")
@@ -723,9 +737,9 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
         tx_result = {
             "transaction_id": tx_id, "stage": "COMMITTED", "outcome": "COMMITTED",
             "reason_codes": ["COMMITTED"], "backup_created": True, "rollback_result": None,
-            "generation_advanced": bool(generation_advanced), "diff_paths": patch["diff_paths"],
-            "old_server": patch["old_server"], "old_port": patch["old_port"],
-            "new_server": patch["new_server"], "new_port": patch["new_port"],
+            "generation_advanced": bool(generation_advanced), "diff_paths": preview["diff_paths"],
+            "old_server": preview["old_server"], "old_port": preview["old_port"],
+            "new_server": preview["new_server"], "new_port": preview["new_port"],
             "reload_ack_status": ack_status, "functional_delay_ms": delay_ms,
             "cooldown_until_ns": cooldown_until, "exit_code": 0,
         }
@@ -747,17 +761,17 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
                      detail=reason)
             return {"transaction_id": tx_id, "stage": "ABORTED", "outcome": "BLOCKED",
                     "reason_codes": [reason], "backup_created": True, "rollback_result": None,
-                    "generation_advanced": False, "diff_paths": patch["diff_paths"],
-                    "old_server": patch["old_server"], "old_port": patch["old_port"],
-                    "new_server": patch["new_server"], "new_port": patch["new_port"],
+                    "generation_advanced": False, "diff_paths": preview["diff_paths"],
+                    "old_server": preview["old_server"], "old_port": preview["old_port"],
+                    "new_server": preview["new_server"], "new_port": preview["new_port"],
                     "reload_ack_status": ack_status, "functional_delay_ms": delay_ms, "exit_code": 3}
         # Roll back.
         _mark_tx(config, tx_id, instance_id, now_ns, stage="ROLLING_BACK",
                  event_stage="ROLLBACK_STARTED", detail=failure_code)
         _call_hook(hook, "before_rollback_restore")
         try:
-            backup_bytes = adapter.load_backup(backup_path, original_sha)
-            adapter.restore_backup(backup_bytes, original_sha, snapshot["mode"])
+            allowed_current = [candidate_sha, original_sha]
+            adapter.restore_from_backup(backup_path, original_sha, allowed_current, mode=None)
             if adapter.read_sha256() != original_sha:
                 raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
             rollback_ack_status = None
@@ -782,9 +796,9 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
             return {"transaction_id": tx_id, "stage": "ROLLED_BACK", "outcome": "ROLLED_BACK",
                     "reason_codes": [failure_code, "ROLLBACK_OK"], "backup_created": True,
                     "rollback_result": "OK", "generation_advanced": False,
-                    "diff_paths": patch["diff_paths"], "old_server": patch["old_server"],
-                    "old_port": patch["old_port"], "new_server": patch["new_server"],
-                    "new_port": patch["new_port"], "reload_ack_status": ack_status,
+                    "diff_paths": preview["diff_paths"], "old_server": preview["old_server"],
+                    "old_port": preview["old_port"], "new_server": preview["new_server"],
+                    "new_port": preview["new_port"], "reload_ack_status": ack_status,
                     "rollback_reload_ack_status": rollback_ack_status,
                     "functional_delay_ms": delay_ms, "cooldown_until_ns": cooldown_until, "exit_code": 3}
         except CrashSimulated:
@@ -804,9 +818,9 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
                     "outcome": "BLOCKED_MANUAL_RECOVERY",
                     "reason_codes": [failure_code, "ROLLBACK_FAILED", "BLOCKED_MANUAL_RECOVERY"],
                     "backup_created": True, "rollback_result": "FAILED:" + rb_code,
-                    "generation_advanced": False, "diff_paths": patch["diff_paths"],
-                    "old_server": patch["old_server"], "old_port": patch["old_port"],
-                    "new_server": patch["new_server"], "new_port": patch["new_port"],
+                    "generation_advanced": False, "diff_paths": preview["diff_paths"],
+                    "old_server": preview["old_server"], "old_port": preview["old_port"],
+                    "new_server": preview["new_server"], "new_port": preview["new_port"],
                     "reload_ack_status": ack_status, "functional_delay_ms": delay_ms, "exit_code": 4}
 
 
@@ -830,8 +844,9 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
     if now_ns is None:
         now_ns = time.time_ns()
     now_ns = int(now_ns)
+    deadline = time.monotonic() + float(getattr(mcfg, "cycle_time_budget_s", 480))
     if adapter is None:
-        adapter = ManagedConfigAdapter(config, allow_network=(mcfg.mode == "AUTO_MAINTENANCE"))
+        adapter = build_managed_adapter(config, allow_network=(mcfg.mode == "AUTO_MAINTENANCE"))
     parent = os.path.dirname(config.storage.lock_path)
     if parent and not os.path.isdir(parent):
         try:
@@ -866,7 +881,7 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
                                      "reason_codes": ["BLOCKED_MANUAL_RECOVERY"]}
             return report
 
-        eval_data = _evaluate_cycle(config, now_ns, exe)
+        eval_data = _evaluate_cycle(config, now_ns, exe, deadline)
         gate = _check_gate(config, eval_data, now_ns)
         target_name = config.transaction.proxy_name
         target_res = gate["res"]
@@ -903,8 +918,7 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
                 return report
 
         try:
-            snapshot = adapter.inspect_config()
-            patch = patch_proxy_endpoint(snapshot["text"], target_name, new_server, new_port)
+            preview = adapter.preview_endpoint(target_name, new_server, new_port)
         except TransactionError as exc:
             run_id, proxy_reports, overall = _persist_cycle(
                 config, eval_data, now_ns, mcfg.mode,
@@ -921,8 +935,8 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
                 with write_transaction(conn):
                     tx_id = create_transaction(
                         conn, config.instance_id, target_name, "DIRECT-WG", config.transaction.config_path,
-                        snapshot["sha256"], patch["candidate_sha256"], patch["old_server"], patch["old_port"],
-                        patch["new_server"], patch["new_port"], "DRY_RUN_VALIDATED", "DRY_RUN",
+                        preview["original_sha256"], preview["candidate_sha256"], preview["old_server"], preview["old_port"],
+                        preview["new_server"], preview["new_port"], "DRY_RUN_VALIDATED", "DRY_RUN",
                         "DRY_RUN_VALIDATED", now_ns)
                     insert_journal_event(conn, tx_id, config.instance_id, now_ns, "DRY_RUN_VALIDATED",
                                          "diff=server,port")
@@ -936,16 +950,16 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
                            "proxies": proxy_reports, "overall_state": overall})
             report["transaction"] = {
                 "transaction_id": tx_id, "stage": "DRY_RUN_VALIDATED", "outcome": "DRY_RUN_VALIDATED",
-                "reason_codes": ["DRY_RUN_VALIDATED"], "diff_paths": patch["diff_paths"],
-                "old_server": patch["old_server"], "old_port": patch["old_port"],
-                "new_server": patch["new_server"], "new_port": patch["new_port"],
+                "reason_codes": ["DRY_RUN_VALIDATED"], "diff_paths": preview["diff_paths"],
+                "old_server": preview["old_server"], "old_port": preview["old_port"],
+                "new_server": preview["new_server"], "new_port": preview["new_port"],
                 "backup_created": False, "rollback_result": None, "generation_advanced": False,
             }
             return report
 
         # AUTO_MAINTENANCE execution.
         tx_result = _apply_transaction(
-            config, now_ns, adapter, target_name, snapshot, patch, crash_hook)
+            config, now_ns, adapter, target_name, preview, crash_hook)
         outcome = tx_result["outcome"]
         target_state = {
             "proxy_name": target_name,

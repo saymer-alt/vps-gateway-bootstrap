@@ -113,6 +113,32 @@ pre-upgrade schema-2 database snapshot; it does not downgrade schema in place:
    the backup stays in the preserved schema-3 copy and is not merged back. Mihomo is
    untouched by WEM rollback.
 
+## 5a. M4-03 qualification update (same version `0.4.0-mvp4`)
+
+The M4-03 package keeps database schema 3 and config schema 2; it adds optional fields
+(`transaction.broker_socket`, `maintenance.cycle_time_budget_s`) and the root config
+broker. To adopt it on an existing MVP-4 host:
+
+1. Replace `/opt/wem/` with the M4-03 release after SHA-256 verification (keep
+   `/opt/wem.wem-prev`, `/etc/wem/`, `/var/lib/wem/`).
+2. For a root-owned `0600` Mihomo config, install `wem-config-broker.service`,
+   `/etc/wem/wem-broker.json` (`root:root 0600`, real `allowed_uid`, `config_path`,
+   `proxy_name`, `/var/lib/wem-broker/backups`) and set `transaction.broker_socket` in
+   `wem-pilot.json`. Verify with the broker `status` request (hashes only).
+3. Replace the maintenance unit/override with the updated `wem-maintenance.service`
+   (ExecStart `maintenance run --config /etc/wem/wem-pilot.json --json`,
+   `WorkingDirectory=/opt/wem`, `PYTHONPATH=/opt/wem`) and remove
+   `MemoryDenyWriteExecute=yes` from any override — official WARPScout v0.19.0 crashes
+   with SIGSEGV under it.
+4. Keep `maintenance.mode="DRY_RUN"` and run one manual `maintenance run --json`:
+   expect no config write, no backup, no Mihomo reload. `AUTO_MAINTENANCE` only after
+   separate OWNER GO; full commands are in `docs/qualification-pilot-m4-03.md`.
+5. Rollback of this update: stop/disable `wem-config-broker.service` and WEM timers,
+   restore `/opt/wem.wem-prev`, remove `broker_socket`/`cycle_time_budget_s` from
+   `wem-pilot.json` (older M4-02 strict validation rejects unknown fields), restore the
+   previous unit files, `systemctl daemon-reload`. Mihomo is untouched; preserve
+   `/var/lib/wem-broker/` for analysis.
+
 ## 6. Package checksum
 
 Verify `wem-0.4.0-mvp4.tar.gz` against its published SHA-256 before extraction. The

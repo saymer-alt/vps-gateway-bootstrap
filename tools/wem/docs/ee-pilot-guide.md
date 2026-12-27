@@ -113,6 +113,15 @@ sudo systemctl daemon-reload              # after optional unit removal
 - Remove/disable WEM units first; further cleanup per `docs/uninstall-rollback.md`.
 - Escalate with evidence to coordinator/OWNER.
 
+## 7. M4-03 transactional pilot addendum
+
+For the controlled transition to transactional maintenance / `AUTO_MAINTENANCE`, use
+`docs/qualification-pilot-m4-03.md`: updated maintenance unit (`maintenance run`,
+`PYTHONPATH=/opt/wem`, no `MemoryDenyWriteExecute`), root `wem-config-broker.service`
+for root-owned `0600` Mihomo YAML (`transaction.broker_socket`), DRY_RUN transaction
+qualification, OWNER GO gate, emergency disable and full recovery commands. Everything
+in this document remains valid for passive `MONITOR_ONLY` operation.
+
 ## 6. Boundaries
 
 DIRECT-WG is the first EE pilot candidate. DIRECT-AWG and DIALER-WG passive monitoring is

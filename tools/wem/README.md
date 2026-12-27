@@ -39,9 +39,10 @@ MVP-2 adds passive live monitoring and SQLite history under an explicit schema v
   `GENERATION_UNKNOWN`; ambiguous reuse = `AMBIGUOUS_HISTORY`; conservative boundary cutoff;
 - CLI commands `monitor once`, `status --live`, `history --live`; live mode requires both
   schema v2 `mihomo.mode="passive"` and explicit `--live`; no automatic mock-to-live switch;
-- local tests: 177 tests total (83 MVP-1 + MVP-2/MVP-3/MVP-4 synthetic/loopback tests) PASS
-  on Python 3.8.13; external dependency: `PyYAML>=5.4` for managed YAML (documented
-  deployment contract change; missing PyYAML fails closed as `YAML_DEPENDENCY_MISSING`).
+- local tests: 189 tests total (83 MVP-1 + MVP-2/MVP-3/MVP-4/M4-03 synthetic/loopback
+  tests) PASS on Python 3.8.13; external dependency: `PyYAML>=5.4` for managed YAML
+  (documented deployment contract change; missing PyYAML fails closed as
+  `YAML_DEPENDENCY_MISSING`).
 
 MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
 - strict YAML inspection/patch using `yaml.SafeLoader` in `wem/yaml_config.py`
@@ -72,6 +73,22 @@ MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
   recovery, external modification, routes unchanged). See `docs/deployment-contract.md`,
   `docs/mvp4-upgrade-guide.md`, `docs/mvp4-test-matrix.md`; production qualification
   remains absent.
+- Production qualification preparation (`WEM-M4-03`): optional privilege-separated
+  `wem/config_broker.py` root service (`wem-config-broker.service`, `libexec/wem-config-broker.py`)
+  that performs all managed-YAML reads, CAS endpoint-only patch, root-only 0600 backups
+  and atomic restore over a peer-verified AF_UNIX socket; WEM stays unprivileged and
+  never receives configuration text/secrets. Transaction config adds optional
+  `broker_socket`; maintenance adds `cycle_time_budget_s` bounding active Scout work
+  within the unit timeout; post-commit active confirmation uses the last committed or
+  rolled-back endpoint from the durable journal; the maintenance unit runs the
+  transactional entrypoint (`maintenance run`) with `PYTHONPATH=/opt/wem`. WARPScout
+  v0.19.0 qualification found it works with empty capabilities, no TUN/raw sockets,
+  `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, 0640 account reads and bounded
+  process-group cleanup, but crashes (SIGSEGV) under `MemoryDenyWriteExecute=yes`, so
+  that hardening flag is intentionally absent from `wem-maintenance.service`. Full
+  orchestration (detection → confirmation → discovery → qualification → plan → apply →
+  verify → commit/rollback) is covered by 189 tests and 7 real Mihomo v1.19.36 loopback
+  lab scenarios. See `docs/qualification-pilot-m4-03.md`; `PRODUCTION_QUALIFIED=false`.
 
 ## Limitations and generation caveat
 
@@ -178,5 +195,9 @@ MVP-2 keeps all 83 MVP-1 tests and adds M2-T01…M2-T34 + coordinator findings C
 coverage using a synthetic loopback server at `127.0.0.1:0` and temporary SQLite files.
 No production API/Scout/WARP calls are made by tests. MVP-4 adds 23 synthetic/loopback
 tests (YAML safety, transaction success/failure/rollback/crash matrix, concurrency,
-four-instance isolation, migration, secret redaction); total 177 tests. This release is
+four-instance isolation, migration, secret redaction); WEM-M4-03 adds 12 tests
+(privileged config broker protocol/CAS/restore/peer uid, broker commit/rollback/recovery,
+full-chain orchestration commit/rollback from passive DEGRADED, post-commit effective
+endpoint + daily limit, observation-only AWG/DIALER profiles, cycle time budget, config
+v4 validation, systemd/broker packaging); total 189 tests. This release is
 NOT production qualified; production pilot requires separate OWNER GO and acceptance.

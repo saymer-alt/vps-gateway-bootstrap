@@ -102,7 +102,7 @@ FULL + quick_check + busy_timeout + flock.
 ## Dependency / deployment contract change
 Safe YAML handling uses PyYAML (`yaml.SafeLoader`, host verified 5.4.1 on
 Python 3.8.13; Ubuntu 24.04 package `python3-yaml` 6.0.1-2build2 verified via
-pure-Python 6.0.1 lab run, 177/177 tests). This is a new external dependency relative to
+pure-Python 6.0.1 lab run, 189/189 tests in WEM-M4-03). This is a new external dependency relative to
 MVP-3 stdlib-only deployment: `PyYAML>=5.4` must be installed via the distribution
 package manager (no global pip/`--break-system-packages`); if it is missing, YAML
 operations fail closed with `YAML_DEPENDENCY_MISSING`. See `deployment-contract.md` and
@@ -111,12 +111,46 @@ its own tool boundary in `tools/wem/` and does not change Core/CI or
 vps-gateway-bootstrap ownership semantics; the managed YAML file must be
 explicitly configured by the operator and satisfy the owner contract above.
 
+## Privilege separation (WEM-M4-03, optional but preferred for root 0600 configs)
+Production Mihomo YAML is `root:root 0600`; WEM runs as `wem` under
+`ProtectSystem=strict` and `NoNewPrivileges=true`. Set `transaction.broker_socket`
+(for example `/run/wem/config-broker.sock`) to route all managed-YAML operations
+through the root `wem-config-broker.service`:
+- the broker owns the single configured `config_path`/`proxy_name` (root-owned
+  `/etc/wem/wem-broker.json`, `0600`); requests must match them (`BROKER_TARGET_MISMATCH`);
+- every connection is checked with `SO_PEERCRED` against `allowed_uid`;
+- operations: `status`/`preview`/`backup`/`apply`/`restore`/`read_sha`; responses contain
+  only hashes, sizes, diff paths and old/new endpoint values — never YAML text or secrets;
+- `apply` requires an existing durable backup `tx-<tx_id>.yaml.bak` (0600 in 0700 root
+  backup dir), re-checks CAS immediately before atomic replace, preserves mode/owner and
+  verifies readback SHA; `restore` requires the current SHA to be in
+  `allowed_current_sha256` (candidate or original), so external edits are never overwritten;
+- WEM never reads/writes the managed config file in broker mode; Mihomo reload (loopback
+  `PUT /configs`) and functional delay probe remain in the unprivileged WEM process.
+Without `broker_socket`, the file adapter requires the config owned by WEM's euid/egid
+(previous laboratory/local model).
+
+## Orchestration continuity and cycle budget (WEM-M4-03)
+- Active confirmation after a replacement uses the last `COMMITTED` (`new_server:new_port`)
+  or `ROLLED_BACK` (`old_server:old_port`) endpoint from the durable journal; the static
+  operator `active_endpoint` in config is only the fallback before any transaction.
+- `maintenance.cycle_time_budget_s` (30..3000, default 480) caps wall-clock time spent on
+  active confirmation, discovery and candidate verification; remaining budget is split
+  across attempts/repeats; exhausted budget blocks planning with
+  `CYCLE_TIME_BUDGET_EXHAUSTED` and records no fake evidence. Combined with the unit
+  `TimeoutStartSec=600s` this prevents a mid-chain systemd kill.
+- Rollback/recovery restore passes `allowed_current_sha256=[candidate, original]` to both
+  file and broker backends.
+
 ## Security/redaction and known limits
 Secrets/Bearer tokens and YAML credentials never appear in reports, diff
 summaries, journal journal fields/events or exception messages; backups are
 protected `0600` files only. Active network operations are confined to
 `http_client.py` (`ActiveMaintenanceClient` path allowlist: `PUT /configs`,
 `GET /proxies/{name}/delay` with url+timeout, GET version/proxies/proxy).
-Laboratory verification only: real Mihomo v1.19.36 was not installed on this
-host (`NOT_TESTED`); production VPS/Mihomo were not touched;
-`PRODUCTION_QUALIFIED=false`.
+Laboratory verification only: production VPS/Mihomo were not touched;
+`PRODUCTION_QUALIFIED=false`. WEM-M4-03 adds real official Mihomo v1.19.36 loopback
+verification (7 scenarios including full orchestration commit/rollback and broker
+commit) and WARPScout v0.19.0 sandbox qualification; the full WireGuard tunnel,
+DNS/UDP end-to-end traffic and real `-P` in-tunnel ping over a working external WARP
+endpoint remain `NOT_TESTED` and require the OWNER EE pilot.

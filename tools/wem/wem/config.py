@@ -248,6 +248,7 @@ class MaintenanceConfig:
     active_retention_days: int = 30
     candidate_retention_days: int = 30
     generation_history_retention_days: int = 365
+    cycle_time_budget_s: int = 480
     auto_maintenance_enabled: bool = False
 
 
@@ -259,6 +260,7 @@ class TransactionConfig:
     owner_uid: Optional[int] = None
     owner_gid: Optional[int] = None
     functional_repeats: int = 2
+    broker_socket: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -530,7 +532,7 @@ def _parse_maintenance(value: Any) -> MaintenanceConfig:
         "scout_max_candidates", "scout_retries", "scout_request_timeout_s",
         "scout_account_file", "scout_stream_json", "candidate_ttl_s",
         "active_retention_days", "candidate_retention_days", "generation_history_retention_days",
-        "auto_maintenance_enabled",
+        "cycle_time_budget_s", "auto_maintenance_enabled",
     ]
     obj = _expect_allowed(value, ["enabled", "mode", "active_checks_enabled", "scout_executable"], fields, "CONFIG_INVALID", "maintenance")
     if type(obj["enabled"]) is not bool or type(obj["active_checks_enabled"]) is not bool:
@@ -580,6 +582,7 @@ def _parse_maintenance(value: Any) -> MaintenanceConfig:
         ri("active_retention_days", 30, 1, 365),
         ri("candidate_retention_days", 30, 1, 365),
         ri("generation_history_retention_days", 365, 1, 3650),
+        ri("cycle_time_budget_s", 480, 30, 3000),
         auto_maintenance_enabled=auto_flag,
     )
 
@@ -588,13 +591,18 @@ def _parse_transaction(value: Any, allowlist: Tuple[AllowlistEntry, ...]) -> Tra
     obj = _expect_allowed(
         value,
         ["config_path", "proxy_name", "backup_dir"],
-        ["config_path", "proxy_name", "backup_dir", "owner_uid", "owner_gid", "functional_repeats"],
+        ["config_path", "proxy_name", "backup_dir", "owner_uid", "owner_gid", "functional_repeats", "broker_socket"],
         "CONFIG_INVALID",
         "transaction",
     )
     for label, field in (("transaction.config_path", obj["config_path"]), ("transaction.backup_dir", obj["backup_dir"])):
         if not _is_str(field) or not field or not os.path.isabs(field) or any(ch in field for ch in ("\n", "\r", "\x00")):
             raise ConfigError("CONFIG_VALUE", label + " must be an absolute path")
+    broker_socket = obj.get("broker_socket")
+    if broker_socket is not None:
+        if (not _is_str(broker_socket) or not broker_socket or not os.path.isabs(broker_socket)
+                or any(ch in broker_socket for ch in ("\n", "\r", "\x00"))):
+            raise ConfigError("CONFIG_VALUE", "transaction.broker_socket must be an absolute path or null")
     proxy_name = obj["proxy_name"]
     if not _is_str(proxy_name) or not proxy_name.strip() or any(ord(ch) < 32 for ch in proxy_name):
         raise ConfigError("CONFIG_VALUE", "transaction.proxy_name is invalid")
@@ -611,7 +619,8 @@ def _parse_transaction(value: Any, allowlist: Tuple[AllowlistEntry, ...]) -> Tra
     if obj.get("owner_gid") is not None:
         owner_gid = _expect_int(obj["owner_gid"], 0, 4294967295, "CONFIG_VALUE", "transaction.owner_gid")
     repeats = _expect_int(obj.get("functional_repeats", 2), 1, 5, "CONFIG_VALUE", "transaction.functional_repeats")
-    return TransactionConfig(obj["config_path"], proxy_name, obj["backup_dir"], owner_uid, owner_gid, repeats)
+    return TransactionConfig(obj["config_path"], proxy_name, obj["backup_dir"], owner_uid, owner_gid, repeats,
+                             broker_socket)
 
 
 def validate_config_data(data: Any) -> Config:

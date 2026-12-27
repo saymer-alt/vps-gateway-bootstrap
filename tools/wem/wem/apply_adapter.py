@@ -262,9 +262,13 @@ class ConfigFileAdapter:
         if readback != _sha256(candidate_bytes):
             raise TransactionError("CONFIG_READBACK_MISMATCH", "candidate readback mismatch after apply")
 
-    def restore_backup(self, backup_bytes, expected_original_sha256, mode=None):
+    def restore_backup(self, backup_bytes, expected_original_sha256, mode=None, allowed_current_sha256=None):
         if _sha256(backup_bytes) != expected_original_sha256:
             raise TransactionError("ROLLBACK_BACKUP_CORRUPT", "backup checksum does not match")
+        if allowed_current_sha256 is not None:
+            current_sha = self.read_sha256()
+            if current_sha not in allowed_current_sha256:
+                raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
         try:
             st = self._check_stat(self.config_path)
         except TransactionError:
@@ -276,18 +280,66 @@ class ConfigFileAdapter:
         if self.read_sha256() != expected_original_sha256:
             raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
 
+    # ---- high-level transactional backend operations (M4-03) ----------------
+    def preview_endpoint(self, proxy_name, new_server, new_port, expected_sha256=None):
+        snap = self.inspect_config()
+        if expected_sha256 is not None and snap["sha256"] != expected_sha256:
+            raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
+        patch = patch_proxy_endpoint(snap["text"], proxy_name, new_server, new_port)
+        return {
+            "original_sha256": snap["sha256"],
+            "candidate_sha256": patch["candidate_sha256"],
+            "diff_paths": patch["diff_paths"],
+            "old_server": patch["old_server"],
+            "old_port": patch["old_port"],
+            "new_server": patch["new_server"],
+            "new_port": patch["new_port"],
+        }
 
-class ManagedConfigAdapter:
-    """File adapter + active Mihomo reload/functional verification for AUTO mode."""
+    def backup_for_tx(self, tx_key, expected_sha256):
+        snap = self.inspect_config()
+        if snap["sha256"] != expected_sha256:
+            raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
+        backup_path, backup_sha = self.create_backup(snap["bytes"], tx_key)
+        if backup_sha != expected_sha256:
+            raise TransactionError("BACKUP_VERIFY_FAILED", "backup verification failed")
+        return backup_path, backup_sha
 
-    def __init__(self, config, client=None, allow_network=True):
-        tcfg = config.transaction
-        if tcfg is None:
-            raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "transaction section is required")
+    def apply_endpoint(self, tx_key, proxy_name, new_server, new_port, expected_sha256):
+        backup_path = os.path.join(self.backup_dir, "tx-%s.yaml.bak" % tx_key)
+        self.load_backup(backup_path, expected_sha256)
+        snap = self.inspect_config()
+        if snap["sha256"] != expected_sha256:
+            raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
+        patch = patch_proxy_endpoint(snap["text"], proxy_name, new_server, new_port)
+        self.write_candidate(patch["candidate_text"], expected_sha256, snap["mode"], snap["uid"], snap["gid"])
+        if self.read_sha256() != patch["candidate_sha256"]:
+            raise TransactionError("CONFIG_READBACK_MISMATCH", "candidate readback mismatch after apply")
+        return {
+            "original_sha256": expected_sha256,
+            "candidate_sha256": patch["candidate_sha256"],
+            "diff_paths": patch["diff_paths"],
+            "old_server": patch["old_server"],
+            "old_port": patch["old_port"],
+            "new_server": patch["new_server"],
+            "new_port": patch["new_port"],
+        }
+
+    def restore_from_backup(self, backup_path, original_sha256, allowed_current_sha256, mode=None):
+        backup_bytes = self.load_backup(backup_path, original_sha256)
+        self.restore_backup(backup_bytes, original_sha256, mode=mode,
+                            allowed_current_sha256=allowed_current_sha256)
+        if self.read_sha256() != original_sha256:
+            raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
+        return original_sha256
+
+
+class _ActiveReloadOps:
+    """Shared active Mihomo reload/functional verification for adapters."""
+
+    def _init_active_client(self, config, client, allow_network):
         self.config = config
-        self.tcfg = tcfg
-        self.file_adapter = ConfigFileAdapter(
-            tcfg.config_path, tcfg.backup_dir, tcfg.owner_uid, tcfg.owner_gid)
+        self.tcfg = config.transaction
         self._client = client
         self._allow_network = allow_network
         if self._client is None and allow_network:
@@ -301,6 +353,35 @@ class ManagedConfigAdapter:
         if self._client is None:
             raise TransactionError("ACTIVE_ADAPTER_NOT_CONFIGURED", "active maintenance adapter is not configured")
         return self._client
+
+    def reload_config(self, config_path):
+        client = self._require_client()
+        from .monitor import normalize_version
+        version = client.get_version()
+        if normalize_version(version) != normalize_version(self.config.mihomo.expected_version):
+            raise TransactionError("API_VERSION_INCOMPATIBLE", "Mihomo API version does not match expected version")
+        return client.reload_config(config_path)
+
+    def verify_functional(self, proxy_name):
+        client = self._require_client()
+        target_url = self.config.health_policy.targets[0].url
+        timeout_ms = min(max(self.config.health_policy.request_timeout_ms, 100), 10000)
+        last_delay = None
+        for _ in range(self.tcfg.functional_repeats):
+            last_delay = client.probe_proxy_delay(proxy_name, target_url, timeout_ms)
+        return last_delay
+
+
+class ManagedConfigAdapter(_ActiveReloadOps):
+    """File adapter + active Mihomo reload/functional verification for AUTO mode."""
+
+    def __init__(self, config, client=None, allow_network=True):
+        tcfg = config.transaction
+        if tcfg is None:
+            raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "transaction section is required")
+        self.file_adapter = ConfigFileAdapter(
+            tcfg.config_path, tcfg.backup_dir, tcfg.owner_uid, tcfg.owner_gid)
+        self._init_active_client(config, client, allow_network)
 
     def inspect_config(self):
         return self.file_adapter.inspect_config()
@@ -321,19 +402,89 @@ class ManagedConfigAdapter:
     def restore_backup(self, backup_bytes, expected_original_sha256, mode=None):
         return self.file_adapter.restore_backup(backup_bytes, expected_original_sha256, mode)
 
-    def reload_config(self, config_path):
-        client = self._require_client()
-        from .monitor import normalize_version
-        version = client.get_version()
-        if normalize_version(version) != normalize_version(self.config.mihomo.expected_version):
-            raise TransactionError("API_VERSION_INCOMPATIBLE", "Mihomo API version does not match expected version")
-        return client.reload_config(config_path)
+    def preview_endpoint(self, proxy_name, new_server, new_port, expected_sha256=None):
+        return self.file_adapter.preview_endpoint(proxy_name, new_server, new_port, expected_sha256)
 
-    def verify_functional(self, proxy_name):
-        client = self._require_client()
-        target_url = self.config.health_policy.targets[0].url
-        timeout_ms = min(max(self.config.health_policy.request_timeout_ms, 100), 10000)
-        last_delay = None
-        for _ in range(self.tcfg.functional_repeats):
-            last_delay = client.probe_proxy_delay(proxy_name, target_url, timeout_ms)
-        return last_delay
+    def backup_for_tx(self, tx_key, expected_sha256):
+        return self.file_adapter.backup_for_tx(tx_key, expected_sha256)
+
+    def apply_endpoint(self, tx_key, proxy_name, new_server, new_port, expected_sha256):
+        return self.file_adapter.apply_endpoint(tx_key, proxy_name, new_server, new_port, expected_sha256)
+
+    def restore_from_backup(self, backup_path, original_sha256, allowed_current_sha256, mode=None):
+        return self.file_adapter.restore_from_backup(backup_path, original_sha256, allowed_current_sha256, mode)
+
+
+class BrokerConfigAdapter(_ActiveReloadOps):
+    """Privilege-separated adapter: root config broker does all file mutations.
+
+    WEM never receives configuration text or secrets; the broker returns only
+    hashes and diff metadata over a peer-verified Unix socket.
+    """
+
+    def __init__(self, config, client=None, allow_network=True, broker_client=None):
+        tcfg = config.transaction
+        if tcfg is None or not getattr(tcfg, "broker_socket", None):
+            raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "broker_socket is required for the broker adapter")
+        from .config_broker import ConfigBrokerClient
+        self.broker = broker_client or ConfigBrokerClient(tcfg.broker_socket)
+        status = self.broker.request({"op": "status"})
+        if status.get("config_path") != tcfg.config_path or status.get("proxy_name") != tcfg.proxy_name:
+            raise TransactionError("BROKER_CONFIG_MISMATCH", "broker configuration does not match WEM transaction config")
+        self._init_active_client(config, client, allow_network)
+
+    def read_sha256(self):
+        return self.broker.request({"op": "read_sha"})["sha256"]
+
+    def preview_endpoint(self, proxy_name, new_server, new_port, expected_sha256=None):
+        payload = {"op": "preview", "proxy_name": proxy_name, "server": new_server, "port": int(new_port)}
+        if expected_sha256 is not None:
+            payload["expected_sha256"] = expected_sha256
+        res = self.broker.request(payload)
+        return {
+            "original_sha256": res["original_sha256"],
+            "candidate_sha256": res["candidate_sha256"],
+            "diff_paths": res["diff_paths"],
+            "old_server": res["old_server"],
+            "old_port": res["old_port"],
+            "new_server": res["new_server"],
+            "new_port": res["new_port"],
+        }
+
+    def backup_for_tx(self, tx_key, expected_sha256):
+        res = self.broker.request({"op": "backup", "tx_key": tx_key, "expected_sha256": expected_sha256})
+        return res["backup_path"], res["backup_sha256"]
+
+    def apply_endpoint(self, tx_key, proxy_name, new_server, new_port, expected_sha256):
+        res = self.broker.request({
+            "op": "apply", "tx_key": tx_key, "proxy_name": proxy_name,
+            "server": new_server, "port": int(new_port), "expected_sha256": expected_sha256,
+        })
+        return {
+            "original_sha256": res["original_sha256"],
+            "candidate_sha256": res["candidate_sha256"],
+            "diff_paths": res["diff_paths"],
+            "old_server": res["old_server"],
+            "old_port": res["old_port"],
+            "new_server": res["new_server"],
+            "new_port": res["new_port"],
+        }
+
+    def restore_from_backup(self, backup_path, original_sha256, allowed_current_sha256, mode=None):
+        res = self.broker.request({
+            "op": "restore", "backup_path": backup_path, "original_sha256": original_sha256,
+            "allowed_current_sha256": list(allowed_current_sha256),
+        })
+        return res["restored_sha256"]
+
+
+def build_managed_adapter(config, client=None, allow_network=True, adapter=None):
+    """Build the configured transaction adapter (file or privilege-separated broker)."""
+    if adapter is not None:
+        return adapter
+    tcfg = config.transaction
+    if tcfg is None:
+        raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "transaction section is required")
+    if getattr(tcfg, "broker_socket", None):
+        return BrokerConfigAdapter(config, client=client, allow_network=allow_network)
+    return ManagedConfigAdapter(config, client=client, allow_network=allow_network)
