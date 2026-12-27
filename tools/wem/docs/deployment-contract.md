@@ -10,9 +10,9 @@ Status: implementation record for laboratory/integration qualification.
 |---|---|---|
 | Python | 3.8+ (syntax/stdlib compatible with 3.8) | Python 3.8.13 on `MT-03122437AA` |
 | Python 3.12 | Ubuntu 24.04 default runtime, expected only | **NOT_TESTED** (interpreter not installed on this host) |
-| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 189/189 tests both |
+| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 199/199 tests both |
 | Ubuntu 24.04 package | `python3-yaml` 6.0.1-2build2 (packages.ubuntu.com/noble) | package version confirmed; no global pip and no `--break-system-packages` used |
-| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`, AF_UNIX broker socket) | 189/189 regression tests |
+| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`, AF_UNIX broker socket) | 199/199 regression tests |
 
 Installation of the YAML dependency uses the distribution package manager only, for example
 `sudo apt-get install python3-yaml` on Ubuntu 24.04 (package version 6.0.1-2build2) or the
@@ -26,14 +26,29 @@ YAML is unaffected).
 - `/opt/wem` read-only code; `/etc/wem` `0750 root:wem`; config/secret `0640 root:wem`;
   `/var/lib/wem` `0700 wem:wem`; SQLite/WAL/SHM and lock `0600`; backups `0600` in `0700`;
   systemd templates in `systemd/` (oneshot, hardening, loopback-only, `SuccessExitStatus=0 3`).
-- M4-03 privilege separation (preferred for production root `0600` Mihomo YAML):
+- M4-03/M4-04 privilege separation (preferred for production root `0600` Mihomo YAML):
   `/etc/wem/wem-broker.json` (`root:root 0600`), `/opt/wem/libexec/wem-config-broker.py`
-  (`root:root 0755`), `wem-config-broker.service` (root, `ProtectSystem=strict`,
-  `ProtectHome=true`, `PrivateDevices=true`, `RestrictAddressFamilies=AF_UNIX`,
-  `MemoryDenyWriteExecute=true`, `CapabilityBoundingSet=`, `NoNewPrivileges=true`,
-  `StateDirectory=wem-broker 0700`, `ReadWritePaths` = managed config directory),
-  socket `/run/wem/config-broker.sock` (`0660 root:wem`, peer uid checked).
-  Broker backups live in `/var/lib/wem-broker/backups` (`root 0700`, files `0600`).
+  (`root:root 0755`), `wem-config-broker.service` (`Type=notify`, `User=root`,
+  `Group=wem`, `SupplementaryGroups=root`, `ProtectSystem=strict`, `ProtectHome=true`,
+  `PrivateDevices=true`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute=true`,
+  `CapabilityBoundingSet=`, `NoNewPrivileges=true`, `Restart=on-failure`, `RestartSec=2s`,
+  `RestartPreventExitStatus=2`, `StartLimitIntervalSec=60`, `StartLimitBurst=5`,
+  `TimeoutStartSec=15s`, `StateDirectory=wem-broker 0700`, `ReadWritePaths` = managed
+  config directory), socket `/run/wem/config-broker.sock` (`0660 root:wem`, peer uid
+  checked; bind verifies uid/gid/mode and removes failed socket; `sd_notify(READY=1)`
+  after bind). `Group=wem` avoids CAP_CHOWN on socket gid; `SupplementaryGroups=root`
+  lets root-owned temp/backup files be chgrp'd to `root:root` without CAP_CHOWN
+  (kernel-verified; see `docs/qualification-pilot-m4-04.md`).
+  Broker backups live in `/var/lib/wem-broker/backups` (`root:root 0700`, files
+  `root:root 0600`).
+- Atomic write contract (M4-04): full write with short-write/EINTR handling; fchmod/fchown
+  fail closed before replace; fstat uid/gid/mode verification; temp size+SHA-256
+  verification; fsync; final CAS immediately before `os.replace`; strict directory fsync;
+  post-write metadata and readback verification; temp cleanup on any pre-replace error.
+  Backups use the same fail-closed metadata/fsync/readback/cleanup path. Errors after
+  replace are reported as errors (transaction rolls back or blocks; never false
+  NO_CHANGE). Directories should have no external concurrent writers; CAS/replace race
+  window is documented as a residual risk.
 - `wem-maintenance.service` executes `maintenance run` with `WorkingDirectory=/opt/wem`
   and `PYTHONPATH=/opt/wem`; **no `MemoryDenyWriteExecute`** because official WARPScout
   v0.19.0 crashes with SIGSEGV under it (WEM-M4-03 qualification). `TimeoutStartSec=600s`,
@@ -76,6 +91,18 @@ routes unchanged), WARPScout v0.19.0 sandbox qualification PASS (official binary
 `43bcae80…2cebc80`; bwrap + no capabilities + no TUN + AF_UNIX/AF_INET/AF_INET6 seccomp
 + NoNewPrivileges + read-only system; `MemoryDenyWriteExecute=yes` SIGSEGV reproduced).
 Python 3.12 runtime remains **NOT_TESTED** (interpreter absent on host).
+
+Production findings and atomic write hardening evidence (`WEM-M4-04`): whole suite
+**199/199 OK** (189 preserved + 10 M4-04 tests; Python 3.8.13; PyYAML 6.0.1 also
+199/199), bounded runner 199/199 PASS (0 timeouts, 0 orphans), real Mihomo v1.19.36
+loopback lab 7/7 scenarios PASS, isolated broker qualification under real systemd
+user-manager sandbox (`NoNewPrivileges`, `MemoryDenyWriteExecute`,
+`RestrictAddressFamilies=...,AF_UNIX`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, `ReadWritePaths`) and capability-free user namespace (`CapEff=CapBnd=0`,
+`NoNewPrivs=1`, synthetic root:root 0600 YAML; backup/apply/restore, CAS, short write,
+fchmod/fchown/fsync failures, cleanup, restart/recovery) all checks PASS; real-kernel
+supplementary-group rights test PASS. Production EE VPS evidence remains
+OWNER-PROVIDED; `PRODUCTION_QUALIFIED=false`.
 
 ### Timeout investigation and hardening
 

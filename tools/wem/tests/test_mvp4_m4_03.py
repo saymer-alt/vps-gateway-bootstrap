@@ -639,8 +639,10 @@ class M403PackagingTests(unittest.TestCase):
         with open(os.path.join(wem_root, "systemd", "wem-config-broker.service"), encoding="utf-8") as fh:
             broker = fh.read()
         for needle in (
-            "User=root", "Group=root",
+            "Type=notify", "User=root", "Group=wem", "SupplementaryGroups=root",
             "ExecStart=/usr/bin/python3 -I /opt/wem/libexec/wem-config-broker.py --config /etc/wem/wem-broker.json",
+            "Restart=on-failure", "RestartSec=2s", "RestartPreventExitStatus=2",
+            "StartLimitIntervalSec=60", "StartLimitBurst=5", "TimeoutStartSec=15s",
             "NoNewPrivileges=true", "CapabilityBoundingSet=", "ProtectSystem=strict",
             "ProtectHome=true", "RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=true",
             "StateDirectory=wem-broker", "ReadWritePaths=/etc/mihomo",

@@ -3,8 +3,9 @@
 All 154 existing MVP-1..MVP-3 regression tests are preserved (version/schema
 assertions updated to `0.4.0-mvp4` / schema 3). 23 new tests were added at M4-01
 (`tests/test_mvp4_yaml.py`, `tests/test_mvp4_transaction.py`, helpers in
-`tests/helpers_m4.py`); 12 more were added at WEM-M4-03 (`tests/test_mvp4_m4_03.py`).
-Total in M4-03: **189 tests OK on Python 3.8.13** (M4-02 baseline was 177).
+`tests/helpers_m4.py`); 12 more were added at WEM-M4-03 (`tests/test_mvp4_m4_03.py`);
+10 more at WEM-M4-04 (`tests/test_mvp4_m4_04.py`).
+Total in M4-04: **199 tests OK on Python 3.8.13** (M4-02 baseline 177, M4-03 189).
 
 | Requirement | Test(s) |
 |---|---|
@@ -62,3 +63,15 @@ Mihomo v1.19.36 binary was not present on the host (`NOT_TESTED`).
 | WARPScout v0.19.0 sandbox qualification | `lab/warpscout_qualification.py` → `evidence/warpscout-systemd-qualification.json` (official binary SHA-256, bwrap + empty caps + no TUN + families seccomp + NoNewPrivileges + read-only + account hash unchanged + bounded timeout/orphan cleanup; `MemoryDenyWriteExecute=yes` SIGSEGV finding) |
 | Real Mihomo v1.19.36 full orchestration + broker lab | `lab/mihomo_wem_lab.py` 7 scenarios PASS (4 prior + full_chain_commit, full_chain_rollback, broker_full_chain_commit; handshake proof; routes unchanged) |
 | Test environments | Python 3.8.13 full suite 189/189; bounded runner 189/189 PASS 0 timeouts/0 orphans; PyYAML 6.0.1 pure-Python 189/189; Python 3.12 absent `NOT_TESTED` |
+
+## WEM-M4-04 production findings and atomic write hardening (added)
+
+| Requirement | Test(s) / evidence |
+|---|---|
+| F01 broker socket ownership/readiness: stale socket replace, non-socket refusal, chown to member group succeeds, non-member group fails closed with cleanup, `sd_notify(READY=1)` | `test_mvp4_m4_04.BrokerStartupTests` |
+| Real-kernel SupplementaryGroups/primary-group behavior with empty capabilities (`CapEff=CapBnd=0`, `NoNewPrivs=1`): socket chgrp to primary gid, file chgrp to root via supplementary group, failure without supplementary group, owner uid change denied | `lab/rights_supplementary_test.py` → `logs/rights-supplementary-test.log` |
+| F02 metadata fail-closed: fchmod/fchown errors `CONFIG_METADATA_FAILED`, silent fchmod caught by fstat (`CONFIG_METADATA_MISMATCH`), no replace, temp cleanup | `test_mvp4_m4_04.AtomicWriteHardeningTests.test_fchmod_and_fchown_failure_fail_closed_and_cleanup` |
+| F03 full write: short-write chunks succeed, zero write fails `CONFIG_WRITE_FAILED`, EINTR retried, temp size+SHA-256 verified | `test_short_write_zero_write_and_eintr`; `test_fsync_failure_fails_closed_and_cleans_temp` |
+| F04 durability/CAS: fsync failure fail-closed, final CAS race before replace preserves external edit and cleans temp, restore final CAS race, backup metadata/fsync fail-closed and cleanup, post-replace dir-fsync error reported and transaction rolls back (not NO_CHANGE) | `test_final_cas_race_before_replace_preserves_external_edit`, `test_restore_final_cas_race_and_backup_fail_closed`, `test_post_replace_dir_fsync_error_is_reported_and_transaction_rolls_back` |
+| F05 isolated broker qualification on synthetic YAML under real systemd user-manager sandbox and capability-free user namespace: backup/apply/restore, root:root 0600, CAS mismatch, short write, fchmod/fchown/fsync failures, cleanup, no extra changes, restart/recovery | `lab/broker_sandbox_qualification.py` + `lab/broker_qualification_workload.py` → `evidence/broker-sandbox-qualification.json`, `logs/broker-sandbox-systemd.log`, `logs/broker-sandbox-userns.log`; all checks PASS |
+| Packaging regressions | `test_mvp4_m4_03.M403PackagingTests` updated for canonical broker unit (`Type=notify`, `Group=wem`, `SupplementaryGroups=root`, bounded restart) |

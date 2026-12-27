@@ -39,10 +39,10 @@ MVP-2 adds passive live monitoring and SQLite history under an explicit schema v
   `GENERATION_UNKNOWN`; ambiguous reuse = `AMBIGUOUS_HISTORY`; conservative boundary cutoff;
 - CLI commands `monitor once`, `status --live`, `history --live`; live mode requires both
   schema v2 `mihomo.mode="passive"` and explicit `--live`; no automatic mock-to-live switch;
-- local tests: 189 tests total (83 MVP-1 + MVP-2/MVP-3/MVP-4/M4-03 synthetic/loopback
-  tests) PASS on Python 3.8.13; external dependency: `PyYAML>=5.4` for managed YAML
-  (documented deployment contract change; missing PyYAML fails closed as
-  `YAML_DEPENDENCY_MISSING`).
+- local tests: 199 tests total (83 MVP-1 + MVP-2/MVP-3/MVP-4/M4-03/M4-04
+  synthetic/loopback tests) PASS on Python 3.8.13; external dependency: `PyYAML>=5.4`
+  for managed YAML (documented deployment contract change; missing PyYAML fails closed
+  as `YAML_DEPENDENCY_MISSING`).
 
 MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
 - strict YAML inspection/patch using `yaml.SafeLoader` in `wem/yaml_config.py`
@@ -89,6 +89,24 @@ MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
   orchestration (detection → confirmation → discovery → qualification → plan → apply →
   verify → commit/rollback) is covered by 189 tests and 7 real Mihomo v1.19.36 loopback
   lab scenarios. See `docs/qualification-pilot-m4-03.md`; `PRODUCTION_QUALIFIED=false`.
+- Production findings and atomic write hardening (`WEM-M4-04`): canonical
+  `wem-config-broker.service` now uses `Type=notify`, `Group=wem`,
+  `SupplementaryGroups=root`, empty `CapabilityBoundingSet`, bounded
+  `Restart=on-failure` (`RestartSec=2s`, `RestartPreventExitStatus=2`,
+  `StartLimitBurst=5` / `StartLimitIntervalSec=60`), `TimeoutStartSec=15s`, and
+  socket ownership/mode verification + `sd_notify(READY=1)` before serving. This
+  removes the EE VPS `PermissionError`/restart loop on `os.chown(socket, 0, wem_gid)`
+  without CAP_CHOWN: primary group wem creates the socket with the right gid, and
+  supplementary group root lets the root-owned temp/backup files be chgrp'd back to
+  `root:root 0600` (verified with a real-kernel user-namespace test, `CapEff=CapBnd=0`).
+  `_atomic_write`/backup paths are fail-closed: full writes with short-write/EINTR
+  handling, fchmod/fchown errors block replace, fstat metadata verification
+  (`uid/gid/mode`), temp size+SHA-256 verification, fsync before final CAS, atomic
+  replace, directory fsync, post-write metadata/readback verification and temp cleanup;
+  errors after replace are reported (rollback, never false NO_CHANGE). Added 10
+  regression tests (total 199) and an isolated synthetic-YAML broker qualification under
+  real systemd user-manager sandbox + capability-free user namespace. See
+  `docs/qualification-pilot-m4-04.md`; `PRODUCTION_QUALIFIED=false`.
 
 ## Limitations and generation caveat
 
@@ -199,5 +217,8 @@ four-instance isolation, migration, secret redaction); WEM-M4-03 adds 12 tests
 (privileged config broker protocol/CAS/restore/peer uid, broker commit/rollback/recovery,
 full-chain orchestration commit/rollback from passive DEGRADED, post-commit effective
 endpoint + daily limit, observation-only AWG/DIALER profiles, cycle time budget, config
-v4 validation, systemd/broker packaging); total 189 tests. This release is
+v4 validation, systemd/broker packaging); WEM-M4-04 adds 10 tests (broker socket
+ownership/readiness/sd_notify, fail-closed fchmod/fchown/fstat metadata, short/zero/EINTR
+writes, final CAS race, backup metadata/fsync cleanup, post-replace dir-fsync error and
+transaction rollback); total 199 tests. This release is
 NOT production qualified; production pilot requires separate OWNER GO and acceptance.

@@ -102,7 +102,7 @@ FULL + quick_check + busy_timeout + flock.
 ## Dependency / deployment contract change
 Safe YAML handling uses PyYAML (`yaml.SafeLoader`, host verified 5.4.1 on
 Python 3.8.13; Ubuntu 24.04 package `python3-yaml` 6.0.1-2build2 verified via
-pure-Python 6.0.1 lab run, 189/189 tests in WEM-M4-03). This is a new external dependency relative to
+pure-Python 6.0.1 lab run, 199/199 tests in WEM-M4-04). This is a new external dependency relative to
 MVP-3 stdlib-only deployment: `PyYAML>=5.4` must be installed via the distribution
 package manager (no global pip/`--break-system-packages`); if it is missing, YAML
 operations fail closed with `YAML_DEPENDENCY_MISSING`. See `deployment-contract.md` and
@@ -130,6 +130,29 @@ through the root `wem-config-broker.service`:
 Without `broker_socket`, the file adapter requires the config owned by WEM's euid/egid
 (previous laboratory/local model).
 
+### Broker credentials, readiness and atomic write guarantees (WEM-M4-04)
+- Canonical broker unit: `Type=notify`, `User=root`, `Group=wem`,
+  `SupplementaryGroups=root`, empty `CapabilityBoundingSet`, bounded
+  `Restart=on-failure` (`RestartSec=2s`, `RestartPreventExitStatus=2`,
+  `StartLimitIntervalSec=60`, `StartLimitBurst=5`), `TimeoutStartSec=15s`.
+  `Group=wem` makes the socket gid match without CAP_CHOWN; supplementary `root`
+  allows chgrp of root-owned temp/backup files to `root:root` without CAP_CHOWN
+  (verified with real kernel checks in a userns with all capabilities cleared).
+  `bind()` verifies socket `uid/gid/mode` and removes a failed socket; the broker
+  sends `sd_notify(READY=1)` after bind/verification.
+- Write/backup ordering is fail-closed: full write (`short write`/`EINTR` handled);
+  `fchmod`/`fchown` errors raise `CONFIG_METADATA_FAILED` before replace; fstat
+  verifies uid/gid/mode; temp file size+SHA-256 verified; fsync; final CAS
+  immediately before atomic replace; strict directory fsync; post-write metadata
+  and readback verification; temp cleanup on any pre-replace error. Backup files use
+  the same metadata/fsync/readback/cleanup guarantees and become `root:root 0600`
+  in a `root:root 0700` directory.
+- Errors after `os.replace` are returned as errors (transaction rolls back or blocks;
+  never false `NO_CHANGE`). Residual risk: POSIX has no atomic CAS+rename, so a
+  concurrent external writer can race between final CAS and replace; operators must
+  ensure the managed config has a single writer (WEM broker) and no ad-hoc edits
+  during apply.
+
 ## Orchestration continuity and cycle budget (WEM-M4-03)
 - Active confirmation after a replacement uses the last `COMMITTED` (`new_server:new_port`)
   or `ROLLED_BACK` (`old_server:old_port`) endpoint from the durable journal; the static
@@ -153,4 +176,7 @@ Laboratory verification only: production VPS/Mihomo were not touched;
 verification (7 scenarios including full orchestration commit/rollback and broker
 commit) and WARPScout v0.19.0 sandbox qualification; the full WireGuard tunnel,
 DNS/UDP end-to-end traffic and real `-P` in-tunnel ping over a working external WARP
-endpoint remain `NOT_TESTED` and require the OWNER EE pilot.
+endpoint remain `NOT_TESTED` and require the OWNER EE pilot. WEM-M4-04 adds 10
+atomic-write/broker-startup tests (199 total) and isolated synthetic-YAML broker
+qualification under real systemd sandbox + capability-free user namespace; production
+EE findings remain OWNER-PROVIDED until independent acceptance.

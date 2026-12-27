@@ -143,6 +143,25 @@ def peer_credentials(sock):
     return int(pid), int(uid), int(gid)
 
 
+def sd_notify(message):
+    """Send a systemd readiness datagram when NOTIFY_SOCKET is set (AF_UNIX only)."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return False
+    if address.startswith("@"):
+        address = "\x00" + address[1:]
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        try:
+            sock.connect(address)
+            sock.sendall(message.encode("utf-8"))
+        except OSError:
+            raise TransactionError("BROKER_NOTIFY_FAILED", "cannot notify systemd readiness") from None
+    finally:
+        sock.close()
+    return True
+
+
 class ConfigBrokerServer:
     """Single-threaded root broker for one managed YAML configuration."""
 
@@ -314,17 +333,44 @@ class ConfigBrokerServer:
                 os.unlink(path)
             except OSError:
                 raise TransactionError("BROKER_SOCKET_PATH_UNSAFE", "cannot replace stale socket") from None
+        expected_uid = os.geteuid()
+        expected_gid = None
+        group = self.cfg.get("socket_group")
+        if group:
+            try:
+                expected_gid = grp.getgrnam(group).gr_gid
+            except KeyError:
+                raise TransactionError("BROKER_SOCKET_GROUP_UNKNOWN", "socket group does not exist") from None
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bound = False
         try:
             sock.bind(path)
-            os.chmod(path, self.cfg.get("socket_mode", 0o660))
-            group = self.cfg.get("socket_group")
-            if group:
+            bound = True
+            if expected_gid is not None:
                 try:
-                    gid = grp.getgrnam(group).gr_gid
-                except KeyError:
-                    raise TransactionError("BROKER_SOCKET_GROUP_UNKNOWN", "socket group does not exist") from None
-                os.chown(path, 0, gid)
+                    st = os.lstat(path)
+                except OSError:
+                    raise TransactionError("BROKER_SOCKET_VERIFY_FAILED", "socket metadata is unavailable") from None
+                if st.st_uid != expected_uid or st.st_gid != expected_gid:
+                    try:
+                        os.chown(path, expected_uid, expected_gid)
+                    except OSError:
+                        raise TransactionError(
+                            "BROKER_SOCKET_CHOWN_FAILED",
+                            "cannot set socket ownership without CAP_CHOWN; run the unit with Group=<socket group>") from None
+            try:
+                os.chmod(path, self.cfg.get("socket_mode", 0o660))
+            except OSError:
+                raise TransactionError("BROKER_SOCKET_VERIFY_FAILED", "cannot set socket mode") from None
+            try:
+                st = os.lstat(path)
+            except OSError:
+                raise TransactionError("BROKER_SOCKET_VERIFY_FAILED", "socket metadata is unavailable") from None
+            expected_mode = self.cfg.get("socket_mode", 0o660) & 0o777
+            if (not stat.S_ISSOCK(st.st_mode) or st.st_uid != expected_uid
+                    or (expected_gid is not None and st.st_gid != expected_gid)
+                    or stat.S_IMODE(st.st_mode) != expected_mode):
+                raise TransactionError("BROKER_SOCKET_VERIFY_FAILED", "socket metadata verification failed")
             sock.listen(8)
             sock.settimeout(0.5)
         except Exception:
@@ -332,6 +378,11 @@ class ConfigBrokerServer:
                 sock.close()
             except OSError:
                 pass
+            if bound:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
             raise
         self._sock = sock
 
@@ -487,10 +538,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="wem-config-broker", description="WEM privileged config broker")
     parser.add_argument("--config", required=True, help="root-owned broker configuration JSON")
     args = parser.parse_args(argv)
+    server = None
     try:
         cfg = load_broker_config(args.config, require_root_owner=(os.geteuid() == 0))
         server = ConfigBrokerServer(cfg)
         server.bind()
+        try:
+            sd_notify("READY=1\nSTATUS=WEM config broker ready\nMAINPID=%d" % os.getpid())
+        except TransactionError:
+            server.close()
+            raise
     except TransactionError as exc:
         print("error: %s: %s" % (exc.code, exc.message), file=sys.stderr)
         return 2

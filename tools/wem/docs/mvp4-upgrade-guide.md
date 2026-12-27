@@ -139,6 +139,32 @@ broker. To adopt it on an existing MVP-4 host:
    previous unit files, `systemctl daemon-reload`. Mihomo is untouched; preserve
    `/var/lib/wem-broker/` for analysis.
 
+## 5b. M4-04 production findings and atomic write hardening (same version `0.4.0-mvp4`)
+
+The M4-04 package keeps database schema 3 and config schema 2 (no new config fields; no
+data migration needed). Apply on a host that already runs the M4-03 broker/MVP-4:
+
+1. Replace `/opt/wem/` with the M4-04 release after SHA-256 verification (keep
+   `/opt/wem.wem-prev` and `/etc/wem/`, `/var/lib/wem/`).
+2. Replace the broker unit with the canonical `systemd/wem-config-broker.service`:
+   `Type=notify`, `Group=wem`, `SupplementaryGroups=root`, empty
+   `CapabilityBoundingSet`, bounded `Restart=on-failure` (`RestartSec=2s`,
+   `RestartPreventExitStatus=2`, `StartLimitIntervalSec=60`, `StartLimitBurst=5`),
+   `TimeoutStartSec=15s`. Remove the temporary OWNER workaround (`Group=root`,
+   `Restart=no`) from any drop-in/override, `systemctl daemon-reload`, verify
+   `systemctl cat`/`systemctl show` and restart the broker. Expected: socket
+   `/run/wem/config-broker.sock` is `root:wem 0660`, `NRestarts=0`, broker is
+   `active (running)`, and a `status` request works as `wem`.
+3. Do not re-enable `MemoryDenyWriteExecute` in `wem-maintenance.service` (WARPScout
+   v0.19.0 SIGSEGV finding from M4-03); the broker service keeps the flag.
+4. Run the regression suite (`199/199`) and a synthetic transactional DRY_RUN; then
+   proceed with the M4-04 runbook (`docs/qualification-pilot-m4-04.md`) before any
+   `AUTO_MAINTENANCE` OWNER GO.
+5. Rollback: stop/disable `wem-config-broker.service` and WEM timers; restore
+   `/opt/wem.wem-prev` and the previous unit files; `systemctl daemon-reload`. Config
+   schema and SQLite schema are unchanged; preserve broker backups for analysis. Mihomo
+   itself is untouched.
+
 ## 6. Package checksum
 
 Verify `wem-0.4.0-mvp4.tar.gz` against its published SHA-256 before extraction. The

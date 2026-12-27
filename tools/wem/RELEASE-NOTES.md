@@ -66,6 +66,38 @@ and a `transaction` section.
   upgrade guide and EE pilot guide; synthetic examples `wem_config_v4_synthetic_dry_run.json`
   and `wem_broker_v1_synthetic.json`.
 
+### Production findings and atomic write hardening (WEM-M4-04)
+- F01 canonical `wem-config-broker.service`: `Type=notify`, `Group=wem`,
+  `SupplementaryGroups=root`, empty `CapabilityBoundingSet`, bounded
+  `Restart=on-failure` (`RestartSec=2s`, `RestartPreventExitStatus=2`,
+  `StartLimitBurst=5`/`StartLimitIntervalSec=60`), `TimeoutStartSec=15s`; broker `bind()`
+  verifies socket mode/uid/group and removes a failed socket; `sd_notify(READY=1)` after
+  bind. Fixes EE `PermissionError` on `os.chown(socket, 0, wem_gid)` without CAP_CHOWN:
+  primary group wem creates the socket with the right gid; supplementary root allows
+  chgrp of root-owned files to `root:root 0600` (verified with real kernel semantics in
+  an unprivileged user namespace with `CapEff=CapBnd=0`, `NoNewPrivs=1`).
+- F02-F04 `wem/apply_adapter.py`: fail-closed metadata (fchmod/fchown errors raise
+  `CONFIG_METADATA_FAILED` before replace; fstat verification `uid/gid/mode`), full writes
+  (`_write_all` handles short writes and `EINTR`; zero/failed write raises
+  `CONFIG_WRITE_FAILED`), temp size+SHA-256 verification before replace, fsync before
+  final CAS, final CAS immediately before `os.replace`, strict directory fsync,
+  post-write metadata/readback verification, temp cleanup on any pre-replace error;
+  backup creation now also full-write + fchmod/fchown/fstat/fsync/readback and cleans up
+  partial files (`BACKUP_METADATA_FAILED`, `BACKUP_FSYNC_FAILED`). Post-replace errors are
+  raised so the transaction rolls back (or blocks on repeated failure) and never reports
+  false NO_CHANGE. Residual CAS/replace race documented (no atomic rename-CAS in Linux;
+  single-writer + no concurrent external writers required).
+- Tests: 199 PASS on Python 3.8.13 (189 prior preserved + 10 M4-04 tests). Isolated
+  operational qualification (`lab/broker_sandbox_qualification.py`): synthetic YAML only,
+  real systemd user-manager sandbox (`NoNewPrivileges`, `MemoryDenyWriteExecute`,
+  `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ProtectSystem=strict`,
+  `ProtectHome`, `PrivateTmp`, `ReadWritePaths`) and capability-free user namespace
+  (root-like uid/gid mapping): backup/apply/restore, `root:root 0600` preservation, CAS
+  mismatch, short write, fchmod/fchown/fsync failures, cleanup, no extra changes,
+  broker restart/recovery — all checks PASS.
+- Docs: `docs/qualification-pilot-m4-04.md`, updated deployment/transaction contracts,
+  upgrade guide, test matrix and EE pilot guide.
+
 ### Integration qualification (WEM-M4-02)
 - Real official Mihomo v1.19.36 (GitHub release asset SHA-256 verified, commit
   `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0`) tested in an isolated loopback laboratory:

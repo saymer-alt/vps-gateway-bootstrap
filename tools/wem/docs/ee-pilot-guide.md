@@ -121,6 +121,10 @@ For the controlled transition to transactional maintenance / `AUTO_MAINTENANCE`,
 for root-owned `0600` Mihomo YAML (`transaction.broker_socket`), DRY_RUN transaction
 qualification, OWNER GO gate, emergency disable and full recovery commands. Everything
 in this document remains valid for passive `MONITOR_ONLY` operation.
+For the M4-04 production findings and atomic write hardening (canonical broker unit
+`Type=notify`, `Group=wem`, `SupplementaryGroups=root`, bounded restart, fail-closed
+metadata/full-write/durability ordering and isolated synthetic qualification), use
+`docs/qualification-pilot-m4-04.md`.
 
 ## 6. Boundaries
 

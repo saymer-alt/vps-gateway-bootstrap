@@ -21,17 +21,38 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _fsync_dir(path):
+def _fsync_dir(path, code="CONFIG_DIR_FSYNC_FAILED", message="cannot fsync directory"):
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
-        return
+        raise TransactionError(code, message) from None
     try:
-        os.fsync(fd)
-    except OSError:
-        pass
+        try:
+            os.fsync(fd)
+        except OSError:
+            raise TransactionError(code, message) from None
     finally:
         os.close(fd)
+
+
+def _write_all(fd, data, code="CONFIG_WRITE_FAILED", message="cannot write temporary config"):
+    """Write the full buffer, handling short writes and EINTR; fail closed otherwise."""
+    if not isinstance(data, bytes):
+        raise TransactionError(code, message)
+    view = memoryview(data)
+    total = 0
+    size = len(view)
+    while total < size:
+        try:
+            written = os.write(fd, view[total:])
+        except InterruptedError:
+            continue
+        except OSError:
+            raise TransactionError(code, message) from None
+        if type(written) is not int or written <= 0 or written > size - total:
+            raise TransactionError(code, message)
+        total += written
+    return total
 
 
 class ConfigFileAdapter:
@@ -134,10 +155,31 @@ class ConfigFileAdapter:
             os.chmod(self.backup_dir, 0o700)
         except OSError:
             raise TransactionError("BACKUP_DIR_ERROR", "cannot secure backup directory") from None
+        try:
+            st = os.lstat(self.backup_dir)
+        except OSError:
+            raise TransactionError("BACKUP_DIR_ERROR", "cannot inspect backup directory") from None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise TransactionError("BACKUP_DIR_ERROR", "backup directory is invalid")
+        if st.st_uid != self.owner_uid or st.st_gid != self.owner_gid:
+            try:
+                os.chown(self.backup_dir, self.owner_uid, self.owner_gid)
+            except OSError:
+                raise TransactionError("BACKUP_DIR_ERROR", "cannot set backup directory ownership") from None
+            try:
+                st = os.lstat(self.backup_dir)
+            except OSError:
+                raise TransactionError("BACKUP_DIR_ERROR", "cannot inspect backup directory") from None
+            if st.st_uid != self.owner_uid or st.st_gid != self.owner_gid:
+                raise TransactionError("BACKUP_DIR_ERROR", "backup directory ownership verification failed")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            raise TransactionError("BACKUP_DIR_ERROR", "backup directory mode verification failed")
 
     def create_backup(self, original_bytes, tx_key):
         if not isinstance(tx_key, str) or not tx_key.isalnum():
             raise TransactionError("BACKUP_KEY_INVALID", "backup key is invalid")
+        if not isinstance(original_bytes, bytes):
+            raise TransactionError("BACKUP_CREATE_FAILED", "backup payload is not bytes")
         self._ensure_backup_dir()
         name = "tx-%s.yaml.bak" % tx_key
         path = os.path.join(self.backup_dir, name)
@@ -147,29 +189,60 @@ class ConfigFileAdapter:
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         old_umask = os.umask(0o077)
+        fd = None
+        created = False
         try:
             try:
                 fd = os.open(path, flags, 0o600)
+                created = True
             except OSError:
                 raise TransactionError("BACKUP_CREATE_FAILED", "cannot create backup file") from None
             try:
-                os.write(fd, original_bytes)
-                os.fsync(fd)
+                _write_all(fd, original_bytes, "BACKUP_CREATE_FAILED", "cannot write backup file")
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError:
+                    raise TransactionError("BACKUP_METADATA_FAILED", "cannot set backup mode") from None
+                try:
+                    if hasattr(os, "fchown"):
+                        os.fchown(fd, self.owner_uid, self.owner_gid)
+                except OSError:
+                    raise TransactionError("BACKUP_METADATA_FAILED", "cannot set backup ownership") from None
+                try:
+                    st = os.fstat(fd)
+                except OSError:
+                    raise TransactionError("BACKUP_METADATA_FAILED", "cannot verify backup metadata") from None
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != self.owner_uid
+                        or st.st_gid != self.owner_gid or stat.S_IMODE(st.st_mode) != 0o600):
+                    raise TransactionError("BACKUP_METADATA_FAILED", "backup metadata verification failed")
+                try:
+                    os.fsync(fd)
+                except OSError:
+                    raise TransactionError("BACKUP_FSYNC_FAILED", "cannot fsync backup file") from None
             finally:
-                os.close(fd)
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+            with open(path, "rb") as fh:
+                readback = fh.read(self.max_bytes + 1)
+            if len(readback) > self.max_bytes or _sha256(readback) != _sha256(original_bytes):
+                raise TransactionError("BACKUP_VERIFY_FAILED", "backup verification failed")
+            _fsync_dir(self.backup_dir, "BACKUP_FSYNC_FAILED", "cannot fsync backup directory")
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if created:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            raise
         finally:
             os.umask(old_umask)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-        _fsync_dir(self.backup_dir)
-        with open(path, "rb") as fh:
-            readback = fh.read()
-        digest = _sha256(readback)
-        if digest != _sha256(original_bytes):
-            raise TransactionError("BACKUP_VERIFY_FAILED", "backup verification failed")
-        return path, digest
+        return path, _sha256(original_bytes)
 
     def load_backup(self, backup_path, expected_sha256):
         if not backup_path or not os.path.isabs(backup_path):
@@ -207,45 +280,108 @@ class ConfigFileAdapter:
             raise TransactionError("ROLLBACK_BACKUP_CORRUPT", "backup checksum does not match")
         return data
 
-    def _atomic_write(self, data, mode, uid, gid):
-        if not isinstance(data, bytes):
-            raise TransactionError("CONFIG_WRITE_FAILED", "write payload is not bytes")
+    def _atomic_write(self, data, mode, uid, gid, final_cas_expected_sha256=None):
+        if (not isinstance(data, bytes) or type(mode) is not int or type(uid) is not int
+                or type(gid) is not int):
+            raise TransactionError("CONFIG_WRITE_FAILED", "write parameters are invalid")
         parent = os.path.dirname(self.config_path) or "."
         tmp = os.path.join(parent, ".wem-tx-%s.tmp" % os.urandom(8).hex())
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         old_umask = os.umask(0o077)
+        fd = None
+        tmp_exists = False
+        replaced = False
         try:
             try:
                 fd = os.open(tmp, flags, 0o600)
+                tmp_exists = True
             except OSError:
                 raise TransactionError("CONFIG_WRITE_FAILED", "cannot create temporary config") from None
             try:
-                os.write(fd, data)
-                os.fsync(fd)
+                _write_all(fd, data, "CONFIG_WRITE_FAILED", "cannot write temporary config")
                 try:
-                    os.fchmod(fd, mode & 0o777)
+                    os.fchmod(fd, mode & 0o7777)
                 except OSError:
-                    pass
-                if hasattr(os, "fchown"):
-                    try:
+                    raise TransactionError("CONFIG_METADATA_FAILED", "cannot apply temporary config mode") from None
+                try:
+                    if hasattr(os, "fchown"):
                         os.fchown(fd, uid, gid)
-                    except OSError:
-                        pass
+                except OSError:
+                    raise TransactionError("CONFIG_METADATA_FAILED", "cannot apply temporary config ownership") from None
+                try:
+                    st = os.fstat(fd)
+                except OSError:
+                    raise TransactionError("CONFIG_METADATA_MISMATCH", "cannot verify temporary config metadata") from None
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_gid != gid
+                        or stat.S_IMODE(st.st_mode) != (mode & 0o7777)):
+                    raise TransactionError("CONFIG_METADATA_MISMATCH", "temporary config metadata mismatch")
+                try:
+                    os.fsync(fd)
+                except OSError:
+                    raise TransactionError("CONFIG_FSYNC_FAILED", "cannot fsync temporary config") from None
             finally:
-                os.close(fd)
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+            # Verify temporary file size and SHA-256 before replace.
+            try:
+                tst = os.lstat(tmp)
+            except OSError:
+                raise TransactionError("CONFIG_TEMP_VERIFY_FAILED", "temporary config is unavailable") from None
+            if stat.S_ISLNK(tst.st_mode) or not stat.S_ISREG(tst.st_mode) or tst.st_size != len(data):
+                raise TransactionError("CONFIG_TEMP_VERIFY_FAILED", "temporary config size verification failed")
+            read_flags = os.O_RDONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                read_flags |= os.O_NOFOLLOW
+            try:
+                rfd = os.open(tmp, read_flags)
+            except OSError:
+                raise TransactionError("CONFIG_TEMP_VERIFY_FAILED", "temporary config is unavailable") from None
+            try:
+                chunks = []
+                total = 0
+                while total <= self.max_bytes:
+                    chunk = os.read(rfd, 65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                raw = b"".join(chunks)
+            finally:
+                os.close(rfd)
+            if len(raw) != len(data) or _sha256(raw) != _sha256(data):
+                raise TransactionError("CONFIG_TEMP_VERIFY_FAILED", "temporary config content verification failed")
+            # Final CAS immediately before atomic replace; external edits win.
+            if final_cas_expected_sha256 is not None:
+                current_sha = self.read_sha256()
+                if current_sha != final_cas_expected_sha256:
+                    raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
             try:
                 os.replace(tmp, self.config_path)
+                replaced = True
+                tmp_exists = False
             except OSError:
+                raise TransactionError("CONFIG_WRITE_FAILED", "cannot replace managed configuration") from None
+            _fsync_dir(parent, "CONFIG_DIR_FSYNC_FAILED", "cannot fsync configuration directory")
+            try:
+                pst = os.lstat(self.config_path)
+            except OSError:
+                raise TransactionError("CONFIG_READBACK_MISMATCH", "managed configuration is unavailable after replace") from None
+            if (stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode)
+                    or pst.st_uid != uid or pst.st_gid != gid
+                    or stat.S_IMODE(pst.st_mode) != (mode & 0o7777)):
+                raise TransactionError("CONFIG_METADATA_MISMATCH", "managed configuration metadata mismatch after replace")
+            if self.read_sha256() != _sha256(data):
+                raise TransactionError("CONFIG_READBACK_MISMATCH", "managed configuration readback mismatch after replace")
+        finally:
+            os.umask(old_umask)
+            if tmp_exists and not replaced:
                 try:
                     os.unlink(tmp)
                 except OSError:
                     pass
-                raise TransactionError("CONFIG_WRITE_FAILED", "cannot replace managed configuration") from None
-            _fsync_dir(parent)
-        finally:
-            os.umask(old_umask)
 
     def write_candidate(self, candidate_text, expected_original_sha256, original_mode, original_uid, original_gid):
         if not isinstance(candidate_text, str):
@@ -257,7 +393,8 @@ class ConfigFileAdapter:
         current = self.inspect_config()
         if current["sha256"] != expected_original_sha256:
             raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
-        self._atomic_write(candidate_bytes, original_mode, original_uid, original_gid)
+        self._atomic_write(candidate_bytes, original_mode, original_uid, original_gid,
+                           final_cas_expected_sha256=expected_original_sha256)
         readback = self.read_sha256()
         if readback != _sha256(candidate_bytes):
             raise TransactionError("CONFIG_READBACK_MISMATCH", "candidate readback mismatch after apply")
@@ -265,18 +402,13 @@ class ConfigFileAdapter:
     def restore_backup(self, backup_bytes, expected_original_sha256, mode=None, allowed_current_sha256=None):
         if _sha256(backup_bytes) != expected_original_sha256:
             raise TransactionError("ROLLBACK_BACKUP_CORRUPT", "backup checksum does not match")
-        if allowed_current_sha256 is not None:
-            current_sha = self.read_sha256()
-            if current_sha not in allowed_current_sha256:
-                raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
-        try:
-            st = self._check_stat(self.config_path)
-        except TransactionError:
-            # If the managed path itself was replaced by a symlink/foreign file, do not
-            # blindly overwrite it during automatic rollback.
-            raise
+        current_sha = self.read_sha256()
+        if allowed_current_sha256 is not None and current_sha not in allowed_current_sha256:
+            raise TransactionError("CONFIG_CHANGED_EXTERNALLY", "managed configuration changed externally")
+        st = self._check_stat(self.config_path)
         restore_mode = st.st_mode & 0o777 if mode is None else mode
-        self._atomic_write(backup_bytes, restore_mode, st.st_uid, st.st_gid)
+        self._atomic_write(backup_bytes, restore_mode, st.st_uid, st.st_gid,
+                           final_cas_expected_sha256=current_sha)
         if self.read_sha256() != expected_original_sha256:
             raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
 
