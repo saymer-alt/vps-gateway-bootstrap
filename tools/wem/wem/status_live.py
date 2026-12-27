@@ -10,7 +10,7 @@ from .history import (
     series_key,
     source_label,
 )
-from .models import StorageError
+from .models import StorageError, TOOL_VERSION
 from .monitor import _build_series_metrics, _summarize, iso_utc_ns
 from .storage import (
     close_db,
@@ -178,7 +178,7 @@ def build_status_report(config, window=None, now_ns=None):
         return {
             "schema_version": 2,
             "tool": "wem",
-            "version": "0.3.0-mvp3",
+            "version": TOOL_VERSION,
             "mode": "MONITOR_ONLY",
             "generated_at": iso_utc_ns(now_ns),
             "automatic_changes_allowed": False,
@@ -297,7 +297,7 @@ def build_history_report(config, proxy=None, window=None, limit=100, now_ns=None
         return {
             "schema_version": 2,
             "tool": "wem",
-            "version": "0.3.0-mvp3",
+            "version": TOOL_VERSION,
             "mode": "MONITOR_ONLY",
             "generated_at": iso_utc_ns(now_ns),
             "automatic_changes_allowed": False,

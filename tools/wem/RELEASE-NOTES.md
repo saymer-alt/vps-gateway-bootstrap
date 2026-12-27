@@ -1,5 +1,43 @@
 # WEM Release Notes
 
+## WEM 0.4.0-mvp4 — Transactional Endpoint Recovery (laboratory verified)
+
+Version: `0.4.0-mvp4` (`wem version` prints `wem 0.4.0-mvp4`).
+Status: **NOT PRODUCTION QUALIFIED.** `MONITOR_ONLY` remains default; `DRY_RUN` never
+modifies configuration; `AUTO_MAINTENANCE` requires explicit `auto_maintenance_enabled=true`
+and a `transaction` section.
+
+### Implemented
+- `wem/yaml_config.py`: strict `yaml.SafeLoader` YAML inspection and minimal scalar-span
+  patch; rejects anchors/aliases, merge keys, duplicate keys, custom tags, multi-document,
+  unsupported target shape/stylesheet, generated config; permits only `server`/`port` of one
+  direct WireGuard proxy (no AWG/dialer); verifies exact semantic diff preserving all other
+  keys/invariants.
+- `wem/apply_adapter.py`: fail-closed file adapter (symlink/owner/permission/generated/YAML
+  checks), atomic fsync+replace writes and restore, `0600` backups in `0700` dir, external
+  change gate; `ManagedConfigAdapter` reloads via bounded loopback `PUT /configs` and
+  functional `GET /proxies/{name}/delay` verification (HTTP 204 ack is not proof).
+- `wem/transaction.py`: durable SQLite transactional journal, crash recovery, generation
+  boundary advance, cooldown, daily/cycle limits, common-failure/UNKNOWN/RECOVERING/HEALTHY
+  gates, `BLOCKED_MANUAL_RECOVERY` automation block on failed rollback; CLI
+  `maintenance run` / `maintenance recover`.
+- SQLite schema v3 migration (v1/v2→v3 transactional, preserves history); candidates
+  endpoint column; transaction journal/events/automation blocks tables.
+- `http_client.py` adds `ActiveMaintenanceClient` with strict path/method allowlist
+  confined to the single network module; `PassiveClient` remains GET-only.
+- Dependencies: **PyYAML>=5.4** (verified 5.4.1 on Python 3.8.13) added for safe YAML;
+  deployment contract change documented in README/linux-install/mvp4-transaction-contract;
+  missing PyYAML fails closed.
+- Tests: 177 PASS on Python 3.8.13 (all 154 prior regression tests preserved + 23 MVP-4
+  synthetic/loopback tests covering YAML safety, success/failure/rollback, HTTP 204,
+  timeout, external edit, crash matrix, recovery, migration, concurrency, four-instance
+  isolation, secret redaction).
+
+### Limitations
+- Synthetic/loopback/temp DB only; real Mihomo v1.19.36 was not installed
+  (`NOT_TESTED`); production VPS/Mihomo not touched; no production qualification.
+- `DIRECT-AWG`/`DIALER-WG` remain observation-only; no physical VPS rollout.
+
 ## WEM 0.2.0-mvp2 — Passive Mihomo Monitor & History
 
 Release version: `0.2.0-mvp2` (single source `wem/__init__.py`; `wem version` prints `wem 0.2.0-mvp2`).

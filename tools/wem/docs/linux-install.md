@@ -4,7 +4,12 @@
 VPS. WEM never modifies Mihomo configuration, never opens firewall ports, never runs Scout,
 never changes endpoints and never performs automatic changes
 (`automatic_changes_allowed=false`). No Git, pip, Docker or external Python libraries are
-required: Python 3.8+ standard library only.
+required: Python 3.8+ and, for MVP-4 managed YAML transactions, `PyYAML>=5.4`
+(verified 5.4.1; this is an explicit deployment contract change from MVP-3
+stdlib-only). If `PyYAML` is missing, YAML operations fail closed with
+`YAML_DEPENDENCY_MISSING`; passive monitoring/DRY_RUN without managed YAML does
+not need it. Install the distribution package (`python3-yaml` / `PyYAML`) before
+enabling `transaction` sections.
 
 ## 1. Layout
 

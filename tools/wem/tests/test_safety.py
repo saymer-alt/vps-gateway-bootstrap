@@ -140,15 +140,21 @@ class SafetyTripwireTests(unittest.TestCase):
         self.assertNotIn("SENTINEL_SECRET_WEM03", out + err)
 
     def test_no_yaml_parser_and_no_config_write(self):
+        # MVP-4: PyYAML SafeLoader is allowed only in the dedicated yaml_config module;
+        # no other production module may import yaml. The active network/config adapter
+        # remains confined to http_client.py and documented adapter modules.
+        yaml_allowed_files = {"yaml_config.py"}
         for path in self._py_files():
+            base = os.path.basename(path)
             with open(path, "r", encoding="utf-8") as fh:
                 text = fh.read()
-            self.assertNotRegex(text, r"(?m)^\s*(import|from)\s+yaml\b")
+            if base not in yaml_allowed_files:
+                self.assertNotRegex(text, r"(?m)^\s*(import|from)\s+yaml\b")
+            if base == "yaml_config.py":
+                self.assertIn("yaml.SafeLoader", text)
+                self.assertNotIn("yaml.Loader", text.replace("yaml.SafeLoader", ""))
             for needle in ("/configs", "/cache/", "/group/", "/dns/query", "PUT ", "DELETE "):
-                # Only forbid executable string literals in production modules (not comments/docstrings is hard);
-                # no such literals should be needed by MVP-1.
                 if needle in text and path.endswith("cli.py"):
-                    # CLI help text does not mention these; keep strict.
                     self.fail("forbidden endpoint literal %r in %s" % (needle, path))
 
 

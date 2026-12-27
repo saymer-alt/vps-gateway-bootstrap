@@ -536,8 +536,8 @@ class MaintenanceTests(unittest.TestCase):
             con.close()
         conn = storage.open_db(db, readonly=False)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "2")
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "3")
             self.assertEqual(storage.count_table(conn, "observations"), 1)
             self.assertEqual(storage.count_table(conn, "candidates"), 0)
             self.assertEqual(conn.execute("PRAGMA quick_check").fetchone()[0], "ok")

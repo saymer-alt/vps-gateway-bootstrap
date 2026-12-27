@@ -223,14 +223,15 @@ class TransportTests(unittest.TestCase):
             self.assertTrue(all(r["method"] == "GET" for r in server.requests))
             self.assertTrue(all(r["path"] in ("/version", "/proxies") for r in server.requests))
             self.assertEqual(json.dumps(server.proxies, sort_keys=True), before)
-            # source scan: no active/forbidden endpoint literals in production modules
+            # source scan: active endpoint literals remain confined to http_client.py
+            # (MVP-4 ActiveMaintenanceClient); no other production module may contain them.
             wem_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "wem")
             for name in os.listdir(wem_dir):
-                if not name.endswith(".py"):
+                if not name.endswith(".py") or name == "http_client.py":
                     continue
                 with open(os.path.join(wem_dir, name), encoding="utf-8") as fh:
                     text = fh.read()
-                for literal in ("/delay", "/group/", "/configs", "/cache/", "/dns/", "flush", "reload"):
+                for literal in ("/delay", "/group/", "/configs", "/cache/", "/dns/", "flush", "PUT "):
                     self.assertNotIn(literal, text, "%s:%s" % (name, literal))
         finally:
             server.close()
@@ -495,7 +496,7 @@ class TransportTests(unittest.TestCase):
         cfg = h2.make_config(self.tmp)
         db_path = cfg["storage"]["db_path"]
         conn = storage.open_db(db_path, readonly=False, create_parent=True)
-        conn.execute("PRAGMA user_version = 3")
+        conn.execute("PRAGMA user_version = 99")
         storage.close_db(conn)
         with self.assertRaises(StorageError) as ctx:
             storage.open_db(db_path, readonly=True)

@@ -1,0 +1,105 @@
+# WEM MVP-4 Transaction Contract (0.4.0-mvp4, compact)
+
+Baseline: local branch `feat/wem-mvp4` created from the exact MVP-3 candidate
+`feat/wem-mvp3-wem-m3-03` HEAD `5c9128ebedd67f3d394057f1bf02904335f0b949`
+(tree `80ca51379453bc83f3f2b42d72a2c5a4a62b076d`), which is not merged into remote `main`
+(`cbdda9dc6275a70df9fe82abd35aa52f4b703c57`); MVP-3 changes are preserved.
+
+Status: implemented for local synthetic/loopback laboratory verification.
+**NOT PRODUCTION QUALIFIED. PRODUCTION_AUTOMATIC_CHANGES_ALLOWED=false.**
+`MONITOR_ONLY` remains the default mode; `DRY_RUN` never changes configuration;
+`AUTO_MAINTENANCE` requires explicit `maintenance.mode=AUTO_MAINTENANCE`,
+`maintenance.enabled=true`, `maintenance.active_checks_enabled=true`,
+`maintenance.auto_maintenance_enabled=true` and a `transaction` section.
+
+## Scope
+Only `server` and `port` of one explicitly managed `DIRECT-WG` proxy
+(`transaction.proxy_name`, direct wireguard) may change. Credentials/keys,
+AWG parameters, MTU, DNS, persistent keepalive, dialer-proxy, proxy groups,
+rules, listeners, REJECT/fail-closed routing and all other YAML nodes are
+preserved. DIRECT-AWG and DIALER-WG remain observation-only.
+
+## Mode gates
+- OFF/disabled or `MONITOR_ONLY`: maintenance run rejected; no changes.
+- `DRY_RUN`: builds candidate, validates YAML and exact semantic diff, records
+  `DRY_RUN_VALIDATED`; file is untouched, no backup dir, no network.
+- `AUTO_MAINTENANCE`: explicit permission above; blocks on UNKNOWN, RECOVERING,
+  common failure, cooldown, HEALTHY (no latency replacement), stale/unknown
+  generation, ambiguous history, missing/ineligible candidate, active
+  `BLOCKED_MANUAL_RECOVERY`; max 1 replacement per cycle and per 24 h per
+  instance; Scout PASS is not production PASS (candidate must be TUNNEL_VERIFIED
+  with repeated attempts and fresh; post-apply functional probe is separate).
+
+## Transaction sequence (durable journal)
+1. Validate permissions/state/fresh evidence (passive metrics/state; API latest
+   run AVAILABLE, sufficient fresh samples) and candidate suitability.
+2. Exclusive maintenance lock (`<lock_path>.maintenance`); Monitor keeps its own
+   lock and is never blocked by long Maintenance operations. Short DB
+   transactions only.
+3. Inspect managed config fail-closed: absolute regular non-symlink file,
+   expected owner/group (default service euid/egid), no group/other write bits,
+   bounded size, canonical UTF-8 without BOM, no generated-config marker,
+   strict YAML.
+4. Strict YAML: PyYAML SafeLoader single document; reject anchors/aliases,
+   merge keys, duplicate keys, custom tags, complex keys, unsupported target
+   shape/type/styles; reject AWG (`amnezia-wg-option`) and non-empty
+   `dialer-proxy`; unique target proxy by `name`.
+5. Minimal candidate: replace only `server` and `port` scalar source spans
+   (never dump YAML); re-parse and verify semantic diff is non-empty and
+   limited exactly to those paths; all other values/types preserved.
+6. Journal `PREPARED` (durable) → create backup file in `backup_dir`
+   (`0700`, file `0600`, fsync, hash verified) → journal backup ref.
+7. Journal `APPLYING` before writing. Permitted adapter re-reads current YAML
+   and refuses if hash changed (`CONFIG_CHANGED_EXTERNALLY`), then atomic
+   temp+fsync+replace preserving mode/owner; readback verified.
+8. Journal `APPLIED` → `VERIFYING`; adapter reloads only via bounded loopback
+   `PUT /configs` with the exact managed config path (after version check).
+9. HTTP 204/200 is only an acknowledgement (`RELOAD_ACK`), never proof.
+   Verify (a) config file hash equals candidate, (b) functional proxy delay
+   probe(s) via bounded loopback `GET /proxies/{name}/delay` all succeed.
+10. `COMMITTED`: journal outcome, advance generation history (close active
+    generation row, insert new active row with boundary cutoff; old history
+    rows/observations preserved), set maintenance state `COOLDOWN`.
+11. Any apply/verification failure: journal `ROLLING_BACK`, load backup by
+    hash, atomic restore, verify original hash. Success → `ROLLED_BACK`,
+    `rollback_result=OK`, cooldown. Failure → `ROLLBACK_FAILED` then
+    `BLOCKED_MANUAL_RECOVERY`: active `automation_blocks` row for the instance;
+    all subsequent automatic changes are refused until manual intervention.
+12. Record result, journal events, generation history and cooldown in SQLite.
+
+## Crash recovery
+Journal stages: `PREPARED`, `APPLYING`, `APPLIED`, `VERIFYING`, `ROLLING_BACK`,
+terminal `COMMITTED`, `ROLLED_BACK`, `ABORTED`, `ROLLBACK_FAILED`,
+`BLOCKED_MANUAL_RECOVERY`, `DRY_RUN_VALIDATED`.
+On `maintenance run` (auto) or `maintenance recover`:
+- `PREPARED` + original hash → `ABORTED`; unexpected hash → block.
+- `APPLYING/APPLIED/VERIFYING/ROLLING_BACK`: original hash → rolled back;
+  candidate hash → restore backup; any other hash (external edit) → block.
+- Restore failure/missing or corrupt backup → `BLOCKED_MANUAL_RECOVERY` block.
+Recovery never overwrites an ambiguous/external configuration state.
+
+## Storage / schema
+SQLite schema `PRAGMA user_version=3` (transactional migration v1/v2→v3
+preserving MVP-2 history, candidates and generation rows; `candidates.endpoint`
+column added; tables `maintenance_transactions`, `transaction_journal_events`,
+`automation_blocks`). DB/WAL/SHM `0600`, state dir `0700`, WAL + synchronous
+FULL + quick_check + busy_timeout + flock.
+
+## Dependency / deployment contract change
+Safe YAML handling uses PyYAML (`yaml.SafeLoader`, host verified 5.4.1 on
+Python 3.8.13). This is a new external dependency relative to MVP-3
+stdlib-only deployment: `PyYAML>=5.4` must be installed on the host; if it is
+missing, YAML operations fail closed with `YAML_DEPENDENCY_MISSING`. WEM keeps
+its own tool boundary in `tools/wem/` and does not change Core/CI or
+vps-gateway-bootstrap ownership semantics; the managed YAML file must be
+explicitly configured by the operator and satisfy the owner contract above.
+
+## Security/redaction and known limits
+Secrets/Bearer tokens and YAML credentials never appear in reports, diff
+summaries, journal journal fields/events or exception messages; backups are
+protected `0600` files only. Active network operations are confined to
+`http_client.py` (`ActiveMaintenanceClient` path allowlist: `PUT /configs`,
+`GET /proxies/{name}/delay` with url+timeout, GET version/proxies/proxy).
+Laboratory verification only: real Mihomo v1.19.36 was not installed on this
+host (`NOT_TESTED`); production VPS/Mihomo were not touched;
+`PRODUCTION_QUALIFIED=false`.

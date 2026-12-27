@@ -1,14 +1,16 @@
-# WEM — WARP Endpoint Manager (MVP-2, MONITOR_ONLY)
+# WEM — WARP Endpoint Manager (MVP-4, transactional endpoint recovery)
 
-Version: `0.2.0-mvp2` (single source `wem/__init__.py`; CLI `wem version` prints `wem 0.2.0-mvp2`).
+Version: `0.4.0-mvp4` (single source `wem/__init__.py`; CLI `wem version` prints `wem 0.4.0-mvp4`).
 License: MIT — see `LICENSE`.
 Release notes: [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
-**NOT PRODUCTION QUALIFIED.** WEM `0.2.0-mvp2` is a passive read-only monitoring tool
-(`MONITOR_ONLY`) implemented for local/synthetic verification. It never changes Mihomo,
-never runs active health checks, never invokes Scout, never replaces endpoints and keeps
-`automatic_changes_allowed=false` everywhere. Production use requires separate OWNER GO and
-pilot qualification.
+**NOT PRODUCTION QUALIFIED.** WEM `0.4.0-mvp4` preserves passive `MONITOR_ONLY` monitoring
+(default) and DRY_RUN planning, and adds a laboratory-verified transactional mechanism for
+replacing `server`/`port` of one explicitly managed `DIRECT-WG` proxy with durable journal,
+backup, post-check and automatic rollback. `AUTO_MAINTENANCE` requires explicit config
+permission and is disabled by default; production use requires separate OWNER GO and pilot
+qualification. See [docs/mvp4-transaction-contract.md](docs/mvp4-transaction-contract.md)
+and [docs/mvp4-test-matrix.md](docs/mvp4-test-matrix.md).
 
 ## Scope
 
@@ -37,8 +39,29 @@ MVP-2 adds passive live monitoring and SQLite history under an explicit schema v
   `GENERATION_UNKNOWN`; ambiguous reuse = `AMBIGUOUS_HISTORY`; conservative boundary cutoff;
 - CLI commands `monitor once`, `status --live`, `history --live`; live mode requires both
   schema v2 `mihomo.mode="passive"` and explicit `--live`; no automatic mock-to-live switch;
-- local tests: 125 tests total (83 MVP-1 + 42 MVP-2 synthetic/loopback tests) PASS on
-  Python 3.8.13; external dependencies: 0.
+- local tests: 177 tests total (83 MVP-1 + MVP-2/MVP-3/MVP-4 synthetic/loopback tests) PASS
+  on Python 3.8.13; external dependency: `PyYAML>=5.4` for managed YAML (documented
+  deployment contract change; missing PyYAML fails closed as `YAML_DEPENDENCY_MISSING`).
+
+MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
+- strict YAML inspection/patch using `yaml.SafeLoader` in `wem/yaml_config.py`
+  (single document; rejects anchors/aliases, merge keys, duplicate keys, custom tags,
+  unsupported styles/shapes, generated config, symlink/owner/permission violations; only
+  `server`/`port` source spans are replaced with exact semantic diff verification);
+- durable SQLite schema version 3 transaction journal (`maintenance_transactions`,
+  `transaction_journal_events`, `automation_blocks`; transactional migration from v1/v2
+  preserving history; `candidates.endpoint` column) plus generation boundary advance and
+  cooldown; backup files `0600` in `0700` backup directory;
+- permitted adapter (`wem/apply_adapter.py`): atomic fsync+replace config write with
+  external-change gate, bounded loopback `PUT /configs` reload and functional
+  `GET /proxies/{name}/delay` probe in `http_client.py` (HTTP 204 is only an
+  acknowledgement, never proof of application);
+- fail-closed crash recovery (`maintenance recover` / automatic on `maintenance run`);
+  failed rollback marks `BLOCKED_MANUAL_RECOVERY` and blocks subsequent automatic changes;
+- mode gates: `MONITOR_ONLY` default, `DRY_RUN` no configuration changes/network,
+  `AUTO_MAINTENANCE` requires explicit permission, max one replacement per cycle and per
+  24 h, HEALTHY not replaced for latency, UNKNOWN/RECOVERING/common failure/cooldown block;
+  DIRECT-AWG and DIALER-WG remain observation-only.
 
 ## Limitations and generation caveat
 
@@ -46,9 +69,10 @@ MVP-2 adds passive live monitoring and SQLite history under an explicit schema v
   token is an **operator assertion**, not an independently confirmed endpoint fingerprint.
   WEM cannot detect an endpoint change if the operator updates an endpoint without updating
   the token. It never claims automatic endpoint-change detection.
-- No real Mihomo runtime qualification was run in M2-02; tests use a synthetic loopback
-  HTTP server. No production access, no real Scout, no WARP registration, no systemd
-  installation, no endpoint replacement and no reload exist in this release.
+- No real Mihomo runtime qualification was run in M2-02 or MVP-4; tests use synthetic
+  loopback HTTP servers and temporary files/DBs. No production access, no real Scout,
+  no WARP registration, no systemd installation and no production reload/apply exist in
+  this release; `PRODUCTION_QUALIFIED=false`.
 - DIRECT-AWG and DIALER-WG remain profile definitions with passive monitoring only;
   separate production qualification is required. AWG options are not assumed exposed by API.
 - Future router portability (`FUTURE_ROUTER_PORTABILITY`: Keenetic/Netcraze/Entware/KAS) is
@@ -58,7 +82,9 @@ MVP-2 adds passive live monitoring and SQLite history under an explicit schema v
 
 ## Requirements and quickstart
 
-Python 3.8+ (verified 3.8.13), standard library only, no installation required:
+Python 3.8+ (verified 3.8.13). MVP-4 managed YAML requires `PyYAML>=5.4` (verified 5.4.1
+on the laboratory host); this is an explicit deployment contract change documented in
+`docs/linux-install.md`. No installation of WEM itself is required:
 
 ```bash
 PYTHONPATH=tools/wem python3 -m wem --help
@@ -140,5 +166,7 @@ cd tools/wem && python3 -m unittest discover -s tests
 
 MVP-2 keeps all 83 MVP-1 tests and adds M2-T01…M2-T34 + coordinator findings C01–C05
 coverage using a synthetic loopback server at `127.0.0.1:0` and temporary SQLite files.
-No production API/Scout/WARP calls are made by tests. This release is NOT production
-qualified; production pilot requires separate OWNER GO and acceptance.
+No production API/Scout/WARP calls are made by tests. MVP-4 adds 23 synthetic/loopback
+tests (YAML safety, transaction success/failure/rollback/crash matrix, concurrency,
+four-instance isolation, migration, secret redaction); total 177 tests. This release is
+NOT production qualified; production pilot requires separate OWNER GO and acceptance.

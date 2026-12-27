@@ -6,7 +6,7 @@ import time
 
 from .config import ConfigError
 from .history import WINDOW_SECONDS, compute_metrics
-from .models import ScoutError, StorageError
+from .models import ScoutError, StorageError, TOOL_VERSION
 from .monitor import iso_utc_ns
 from .scout_runner import (
     candidate_id_for,
@@ -277,7 +277,7 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns):
             "verification_failures": attempts - successes if available else 0,
             "qualification": qual, "suitability": suit, "reasons": reasons,
             "reasons_json": json.dumps(reasons, sort_keys=True), "generation_ref": snap["generation_uid"],
-            "updated_at_ns": now_ns,
+            "updated_at_ns": now_ns, "endpoint": canonical,
         }
     # Update freshness/stale status for all existing candidates.
     for c in candidates_map.values():
@@ -341,7 +341,7 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
             pass
     lock_fd = acquire_lock(config.storage.lock_path + ".maintenance")
     if lock_fd is None:
-        return {"schema_version": 2, "tool": "wem", "version": "0.3.0-mvp3", "mode": "DRY_RUN",
+        return {"schema_version": 2, "tool": "wem", "version": TOOL_VERSION, "mode": "DRY_RUN",
                 "generated_at": iso_utc_ns(now_ns), "automatic_changes_allowed": False,
                 "plan_apply_allowed": False, "production_qualified": False, "outcome": "SKIPPED_OVERLAP",
                 "exit_code": 0, "proxies": [], "run_id": None, "warnings": [{"code": "SKIPPED_OVERLAP"}], "errors": []}
@@ -495,7 +495,7 @@ def run_maintenance_dry_run(config, now_ns=None, scout_executable=None):
             close_db(conn)
         exit_code = 0 if overall == "HEALTHY" else 3
         return {
-            "schema_version": 2, "tool": "wem", "version": "0.3.0-mvp3", "mode": "DRY_RUN",
+            "schema_version": 2, "tool": "wem", "version": TOOL_VERSION, "mode": "DRY_RUN",
             "generated_at": iso_utc_ns(now_ns), "automatic_changes_allowed": False,
             "plan_apply_allowed": False, "production_qualified": False, "outcome": "DRY_RUN",
             "exit_code": exit_code, "run_id": run_id, "common_failure_guard": common_guard,

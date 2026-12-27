@@ -102,10 +102,10 @@ class ConfigCliTests(unittest.TestCase):
     def test_cli_version_config_validate_and_modes(self):
         code, out, err = base_helpers.run_cli(["version"])
         self.assertEqual(code, 0)
-        self.assertIn("0.3.0-mvp3", out)
+        self.assertIn("0.4.0-mvp4", out)
         code, out, err = base_helpers.run_cli(["--version"])
         self.assertEqual(code, 0)
-        self.assertIn("0.3.0-mvp3", out)
+        self.assertIn("0.4.0-mvp4", out)
         cfg_path = self._write_cfg("config-v2.json", h2.make_config(self.tmp))
         code, out, err = base_helpers.run_cli(["config", "validate", "--config", cfg_path, "--json"])
         self.assertEqual(code, 0, err)
@@ -174,7 +174,7 @@ class ConfigCliTests(unittest.TestCase):
         # human report contract
         code, out, err = base_helpers.run_cli(["status", "--config", cfg_path, "--live"])
         self.assertEqual(code, 0, err)
-        for needle in ("WEM Monitor 0.3.0-mvp3", "Mode: MONITOR_ONLY", "NOT PRODUCTION QUALIFIED",
+        for needle in ("WEM Monitor 0.4.0-mvp4", "Mode: MONITOR_ONLY", "NOT PRODUCTION QUALIFIED",
                        "Generated:", "API: AVAILABLE", "History windows:", "WG-A", "DIRECT-WG",
                        "mihomo_history.main", "Selected exit:", "Reserve:", "Overall: HEALTHY",
                        "Automatic changes: DISABLED"):
@@ -187,7 +187,7 @@ class ConfigCliTests(unittest.TestCase):
         # history human
         code, out, err = base_helpers.run_cli(["history", "--config", cfg_path, "--live"])
         self.assertEqual(code, 0, err)
-        self.assertIn("WEM History 0.3.0-mvp3", out)
+        self.assertIn("WEM History 0.4.0-mvp4", out)
         self.assertIn("source=mihomo_history", out)
 
     def test_cli_mock_monitor_and_exit_codes(self):
