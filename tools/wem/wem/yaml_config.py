@@ -272,6 +272,10 @@ def patch_proxy_endpoint(text, proxy_name, new_server, new_port):
     diff_set = set(diff)
     if not diff_set or not diff_set <= allowed:
         raise TransactionError("YAML_SEMANTIC_DIFF_VIOLATION", "candidate semantic diff is not limited to server/port")
+    diff_paths = ["proxies[%d].%s" % (idx, field)
+                  for path, field in ((("proxies", idx, "server"), "server"),
+                                      (("proxies", idx, "port"), "port"))
+                  if path in diff_set]
     c_proxy = c_data["proxies"][idx]
     if c_proxy.get("server") != new_server or type(c_proxy.get("port")) is not int or c_proxy.get("port") != new_port:
         raise TransactionError("YAML_SEMANTIC_DIFF_VIOLATION", "candidate endpoint values do not match requested values")
@@ -291,7 +295,7 @@ def patch_proxy_endpoint(text, proxy_name, new_server, new_port):
         "old_port": old_port,
         "new_server": new_server,
         "new_port": new_port,
-        "diff_paths": ["proxies[%d].server" % idx, "proxies[%d].port" % idx],
+        "diff_paths": diff_paths,
         "original_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "candidate_sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
     }

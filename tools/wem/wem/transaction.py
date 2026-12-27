@@ -43,6 +43,7 @@ from .storage import (
     fetch_candidates,
     fetch_generations,
     fetch_interrupted_transactions,
+    fetch_journal_events,
     fetch_latest_run,
     fetch_maintenance_state,
     fetch_observations,
@@ -386,6 +387,10 @@ def _recover_locked(config, now_ns, adapter, hook=None):
     conn = _open_read(config)
     try:
         interrupted = fetch_interrupted_transactions(conn, config.instance_id)
+        reload_flags = {}
+        for tx in interrupted:
+            reload_flags[tx["transaction_id"]] = any(
+                e.get("stage") == "RELOAD_ACK" for e in fetch_journal_events(conn, tx["transaction_id"]))
     finally:
         close_db(conn)
     results = []
@@ -394,6 +399,7 @@ def _recover_locked(config, now_ns, adapter, hook=None):
         instance_id = tx["instance_id"]
         proxy_name = tx["proxy_name"]
         stage = tx["stage"]
+        reload_requested = reload_flags.get(tx_id, False)
         result = {
             "transaction_id": tx_id, "proxy_name": proxy_name, "stage_before": stage,
             "outcome": None, "reason_codes": [], "rollback_result": None,
@@ -417,12 +423,33 @@ def _recover_locked(config, now_ns, adapter, hook=None):
         else:
             current = _safe_read_sha(adapter)
             if current == tx["original_sha256"]:
-                _mark_tx(config, tx_id, instance_id, now_ns, stage="ROLLED_BACK", outcome="ROLLED_BACK",
-                         reason_code="CRASH_RECOVERED_ORIGINAL", rollback_result="OK", finished=True,
-                         event_stage="RECOVERED_ORIGINAL", detail="CRASH_RECOVERED_ORIGINAL")
-                _set_cooldown(config, proxy_name, now_ns)
-                result.update({"outcome": "ROLLED_BACK", "rollback_result": "OK",
-                               "reason_codes": ["CRASH_RECOVERED_ORIGINAL"]})
+                try:
+                    if reload_requested:
+                        rb_ack = adapter.reload_config(config.transaction.config_path) or {}
+                        rb_status = rb_ack.get("ack_status") if isinstance(rb_ack, dict) else None
+                        _mark_tx(config, tx_id, instance_id, now_ns,
+                                 event_stage="RECOVERY_RELOAD_ACK", detail="ack_status=%s" % rb_status)
+                    _mark_tx(config, tx_id, instance_id, now_ns, stage="ROLLED_BACK", outcome="ROLLED_BACK",
+                             reason_code="CRASH_RECOVERED_ORIGINAL", rollback_result="OK", finished=True,
+                             event_stage="RECOVERED_ORIGINAL", detail="CRASH_RECOVERED_ORIGINAL")
+                    _set_cooldown(config, proxy_name, now_ns)
+                    result.update({"outcome": "ROLLED_BACK", "rollback_result": "OK",
+                                   "reason_codes": ["CRASH_RECOVERED_ORIGINAL"]})
+                except CrashSimulated:
+                    raise
+                except Exception as exc:
+                    rb_code = getattr(exc, "code", None) or "ROLLBACK_RELOAD_FAILED"
+                    _mark_tx(config, tx_id, instance_id, now_ns, stage="ROLLBACK_FAILED",
+                             outcome="BLOCKED_MANUAL_RECOVERY", reason_code="ROLLBACK_FAILED",
+                             rollback_result="FAILED:" + rb_code, finished=False,
+                             event_stage="ROLLBACK_FAILED", detail=rb_code)
+                    _mark_tx(config, tx_id, instance_id, now_ns, stage="BLOCKED_MANUAL_RECOVERY",
+                             outcome="BLOCKED_MANUAL_RECOVERY", reason_code="ROLLBACK_FAILED",
+                             rollback_result="FAILED:" + rb_code, finished=True,
+                             event_stage="BLOCKED_MANUAL_RECOVERY", detail="ROLLBACK_FAILED")
+                    _block_manual_recovery(config, tx_id, instance_id, proxy_name, now_ns, "ROLLBACK_FAILED")
+                    result.update({"outcome": "BLOCKED_MANUAL_RECOVERY", "rollback_result": "FAILED:" + rb_code,
+                                   "reason_codes": ["ROLLBACK_FAILED", "BLOCKED_MANUAL_RECOVERY"]})
             elif current != tx.get("candidate_sha256"):
                 reason = "CONFIG_CHANGED_EXTERNALLY"
                 _mark_tx(config, tx_id, instance_id, now_ns, stage="BLOCKED_MANUAL_RECOVERY",
@@ -442,6 +469,11 @@ def _recover_locked(config, now_ns, adapter, hook=None):
                     adapter.restore_backup(backup_bytes, tx["original_sha256"], mode=None)
                     if adapter.read_sha256() != tx["original_sha256"]:
                         raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
+                    if reload_requested:
+                        rb_ack = adapter.reload_config(config.transaction.config_path) or {}
+                        rb_status = rb_ack.get("ack_status") if isinstance(rb_ack, dict) else None
+                        _mark_tx(config, tx_id, instance_id, now_ns,
+                                 event_stage="RECOVERY_RELOAD_ACK", detail="ack_status=%s" % rb_status)
                     _mark_tx(config, tx_id, instance_id, now_ns, stage="ROLLED_BACK", outcome="ROLLED_BACK",
                              reason_code="CRASH_RECOVERED_ROLLED_BACK", rollback_result="OK", finished=True,
                              event_stage="RECOVERED_ROLLED_BACK", detail="CRASH_RECOVERED_ROLLED_BACK")
@@ -474,7 +506,6 @@ def recover_transactions(config, now_ns=None, adapter=None):
     if now_ns is None:
         now_ns = time.time_ns()
     now_ns = int(now_ns)
-    adapter = adapter or ManagedConfigAdapter(config, allow_network=False)
     parent = os.path.dirname(config.storage.lock_path)
     if parent and not os.path.isdir(parent):
         try:
@@ -488,6 +519,17 @@ def recover_transactions(config, now_ns=None, adapter=None):
         return report
     try:
         _ensure_db(config)
+        if adapter is None:
+            need_network = False
+            conn = _open_read(config)
+            try:
+                for tx in fetch_interrupted_transactions(conn, config.instance_id):
+                    if any(e.get("stage") == "RELOAD_ACK" for e in fetch_journal_events(conn, tx["transaction_id"])):
+                        need_network = True
+                        break
+            finally:
+                close_db(conn)
+            adapter = ManagedConfigAdapter(config, allow_network=need_network)
         results = _recover_locked(config, now_ns, adapter)
         blocked = any(r["outcome"] == "BLOCKED_MANUAL_RECOVERY" for r in results)
         outcome = "BLOCKED_MANUAL_RECOVERY" if blocked else ("RECOVERED" if results else "NOTHING_TO_RECOVER")
@@ -718,10 +760,18 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
             adapter.restore_backup(backup_bytes, original_sha, snapshot["mode"])
             if adapter.read_sha256() != original_sha:
                 raise TransactionError("ROLLBACK_RESTORE_FAILED", "rollback readback mismatch")
+            rollback_ack_status = None
+            if ack_status is not None:
+                rb_ack = adapter.reload_config(tcfg.config_path) or {}
+                if isinstance(rb_ack, dict):
+                    rollback_ack_status = rb_ack.get("ack_status")
             _call_hook(hook, "after_rollback")
             conn = _open_write(config)
             try:
                 with write_transaction(conn):
+                    if rollback_ack_status is not None:
+                        insert_journal_event(conn, tx_id, instance_id, now_ns, "ROLLBACK_RELOAD_ACK",
+                                             redact_text("ack_status=%s" % rollback_ack_status))
                     update_transaction(conn, tx_id, now_ns, stage="ROLLED_BACK", outcome="ROLLED_BACK",
                                        reason_code=failure_code, rollback_result="OK", finished=True)
                     insert_journal_event(conn, tx_id, instance_id, now_ns, "ROLLED_BACK",
@@ -735,6 +785,7 @@ def _apply_transaction(config, now_ns, adapter, proxy_name, snapshot, patch, hoo
                     "diff_paths": patch["diff_paths"], "old_server": patch["old_server"],
                     "old_port": patch["old_port"], "new_server": patch["new_server"],
                     "new_port": patch["new_port"], "reload_ack_status": ack_status,
+                    "rollback_reload_ack_status": rollback_ack_status,
                     "functional_delay_ms": delay_ms, "cooldown_until_ns": cooldown_until, "exit_code": 3}
         except CrashSimulated:
             raise

@@ -29,6 +29,18 @@ assertions updated to `0.4.0-mvp4` / schema 3). 23 new tests were added
 | Active vs passive client path allowlist | `test_mvp4_transaction...test_active_client_path_allowlist_and_passive_isolation`; existing `test_mvp2_transport...test_T26/T27`; `test_safety` updated for YAML allowlist |
 | Existing 154 regression tests | `tests/` full suite (`test_cli`, `test_config`, `test_health`, `test_scout`, `test_safety`, `test_regression_wem04`, `test_mvp2_*`, `test_mvp3_*`) |
 
-Environment: Python 3.8.13, host `MT-03122437AA`, user `leaderpc`, synthetic loopback
-servers on `127.0.0.1:0`, temporary SQLite and YAML files only. Real Mihomo
-v1.19.36 binary was not present on the host; real Mihomo lab is `NOT_TESTED`.
+Environment (WEM-M4-01): Python 3.8.13, host `MT-03122437AA`, user `leaderpc`, synthetic
+loopback servers on `127.0.0.1:0`, temporary SQLite and YAML files only. At M4-01 the real
+Mihomo v1.19.36 binary was not present on the host (`NOT_TESTED`).
+
+## WEM-M4-02 integration qualification (added)
+
+| Item | Evidence / check |
+|---|---|
+| Bounded regression / timeout / orphan investigation | Whole suite `timeout 30s` + `timeout 60s` 177/177 OK; bounded per-test runner `scripts/run_bounded_tests.py`: 177/177 PASS, 0 timeout, 0 orphan groups, slowest ~1.22 s; `ps` scan NO_ORPHANS; test scripts use `sys.executable`, test HTTP servers `block_on_close=False`; `deployment-contract.md` |
+| Python 3.8 / Python 3.12 | Python 3.8.13 full suite 177/177; Python 3.12 interpreter absent — `NOT_TESTED` |
+| PyYAML Ubuntu 24.04 compatibility | Host 5.4.1 177/177; PyYAML 6.0.1 pure-Python lab sources `PYTHONPATH` 177/177; `python3-yaml` 6.0.1-2build2 confirmed on packages.ubuntu.com/noble; no global pip/`--break-system-packages` |
+| Real Mihomo v1.19.36 lab (loopback only, non-root, routes unchanged) | Official GitHub asset SHA256 `05b3d60c...0ffcf` verified, binary SHA256 `63e07c9b...beff9`, commit `d3dadabf...7cd0`; candidate `mihomo -t` PASS / invalid FAIL; real `PUT /configs` 204; readback; endpoint-only semantic diff (`proxies[0].port` when server unchanged); functional handshake verification; rollback + rollback reload 204 + handshake original A; interrupted recovery + reload original A; external modification blocked `CONFIG_CHANGED_EXTERNALLY`; `/proc/net/route` and `/proc/net/ipv6_route` unchanged (lab log `mihomo-wem-lab.log`) |
+| MVP-3 → MVP-4 compatibility | `test_mvp3_maintenance` DRY_RUN active diagnostics preserved; transaction DRY_RUN test asserts Scout activity while Mihomo API requests are zero and config unchanged; transaction contract documents Maintenance DRY_RUN vs Transaction DRY_RUN; SQLite schema 2→3 migration enhanced to preserve all operational tables and verified on standalone synthetic schema-2 copy |
+| Standalone pilot package | `wem-0.4.0-mvp4.tar.gz`: deterministic double build, 52 files; upgrade guide, dependency installation, SQLite backup/migration, config validation, MONITOR_ONLY default, maintenance DRY_RUN, systemd templates, rollback section; upgrade test on synthetic schema-2 copy verified version 3, quick_check ok, all counts/history preserved, maintenance DRY_RUN runs, MVP-3 rollback release SHA matches and schema-2 restored DB opens in MVP-3 |
+| Upstream network incident backlog | `docs/regression-backlog.md` adds `POSSIBLE_UPSTREAM_NETWORK_INCIDENT`, independent direct-network controls, endpoint-vs-shared-upstream separation; backlog only, no real IP/operational evidence |

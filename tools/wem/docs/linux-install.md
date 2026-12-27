@@ -5,11 +5,14 @@ VPS. WEM never modifies Mihomo configuration, never opens firewall ports, never 
 never changes endpoints and never performs automatic changes
 (`automatic_changes_allowed=false`). No Git, pip, Docker or external Python libraries are
 required: Python 3.8+ and, for MVP-4 managed YAML transactions, `PyYAML>=5.4`
-(verified 5.4.1; this is an explicit deployment contract change from MVP-3
-stdlib-only). If `PyYAML` is missing, YAML operations fail closed with
-`YAML_DEPENDENCY_MISSING`; passive monitoring/DRY_RUN without managed YAML does
-not need it. Install the distribution package (`python3-yaml` / `PyYAML`) before
-enabling `transaction` sections.
+(verified 5.4.1; Ubuntu 24.04 `python3-yaml` 6.0.1-2build2; this is an explicit
+deployment contract change from MVP-3 stdlib-only). If `PyYAML` is missing, YAML
+operations fail closed with `YAML_DEPENDENCY_MISSING`; passive monitoring/DRY_RUN
+without managed YAML does not need it. Install the distribution package only:
+`sudo apt-get install -y python3-yaml` (Ubuntu 24.04) or `sudo dnf install -y
+python3-pyyaml` (ROSA/RHEL-like); do not use global pip or `--break-system-packages`.
+See `deployment-contract.md` and `mvp4-upgrade-guide.md` for backup, migration and
+rollback contract.
 
 ## 1. Layout
 

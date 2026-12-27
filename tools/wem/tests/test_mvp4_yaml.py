@@ -45,6 +45,8 @@ class YamlSafetyTests(unittest.TestCase):
         self.assertEqual(result["old_server"], "198.51.100.1")
         self.assertEqual(result["old_port"], 2408)
         self.assertEqual(result["diff_paths"], ["proxies[0].server", "proxies[0].port"])
+        same_server = patch_proxy_endpoint(original, "WG-A", "198.51.100.1", 2409)
+        self.assertEqual(same_server["diff_paths"], ["proxies[0].port"])
 
     def test_unsupported_yaml_fails_closed(self):
         base = h4.make_yaml_text()

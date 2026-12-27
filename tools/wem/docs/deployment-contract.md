@@ -1,0 +1,83 @@
+# WEM Reproducible Deployment Contract (0.4.0-mvp4)
+
+Status: implementation record for laboratory/integration qualification.
+**NOT PRODUCTION QUALIFIED. PRODUCTION_AUTOMATIC_CHANGES_ALLOWED=false.**
+`MONITOR_ONLY` remains the default operating mode.
+
+## Runtime and dependencies
+
+| Item | Contract | Verified |
+|---|---|---|
+| Python | 3.8+ (syntax/stdlib compatible with 3.8) | Python 3.8.13 on `MT-03122437AA` |
+| Python 3.12 | Ubuntu 24.04 default runtime, expected only | **NOT_TESTED** (interpreter not installed on this host) |
+| PyYAML | `PyYAML>=5.4`, `yaml.SafeLoader` only | 5.4.1 (host) and 6.0.1 pure-Python sources in lab; 177/177 tests both |
+| Ubuntu 24.04 package | `python3-yaml` 6.0.1-2build2 (packages.ubuntu.com/noble) | package version confirmed; no global pip and no `--break-system-packages` used |
+| WEM package | stdlib only otherwise (`sqlite3`, `http.client`, `unittest`) | 177/177 regression tests |
+
+Installation of the YAML dependency uses the distribution package manager only, for example
+`sudo apt-get install python3-yaml` on Ubuntu 24.04 (package version 6.0.1-2build2) or the
+distribution `python3-pyyaml` package on ROSA/RHEL-like hosts. WEM itself is not installed
+with pip and does not use user/global site-packages. If PyYAML is missing, managed YAML
+operations fail closed with `YAML_DEPENDENCY_MISSING` (passive monitoring without managed
+YAML is unaffected).
+
+## Layout, service and database
+
+- `/opt/wem` read-only code; `/etc/wem` `0750 root:wem`; config/secret `0640 root:wem`;
+  `/var/lib/wem` `0700 wem:wem`; SQLite/WAL/SHM and lock `0600`; backups `0600` in `0700`;
+  systemd templates in `systemd/` (oneshot, hardening, loopback-only, `SuccessExitStatus=0 3`).
+- SQLite schema `PRAGMA user_version=3`; transactional migration v1/v2→v3 preserves
+  history; backup/rollback procedure is in `docs/mvp4-upgrade-guide.md`.
+- `MONITOR_ONLY` default; `maintenance dry-run` is the MVP-3 active diagnostic/planning
+  workflow (WARPScout checks/discovery allowed, no Mihomo mutation); `maintenance run` with
+  `DRY_RUN` validates the transaction candidate/diff without config write, backup, Mihomo
+  reload or functional API probe (active Scout diagnostics used by planning remain allowed).
+- `AUTO_MAINTENANCE` is prohibited on production without separate OWNER GO; `transaction`
+  section is optional and explicit; production automatic changes remain disabled.
+
+## Reproducible verification
+
+```bash
+cd tools/wem
+# Whole-suite bound (expected ~6–7 s on the lab host):
+timeout 60s python3 -m unittest discover -s tests
+# Per-test bounded runner (each test in its own process group, timeout kills group,
+# verifies no process remains in the group):
+python3 scripts/run_bounded_tests.py --timeout 20 --json-out /tmp/wem-bounded.json
+```
+
+Integration qualification evidence (`WEM-M4-02`): whole suite **177/177 OK**
+(Python 3.8.13, `6.5s`), `timeout 30s` succeeded, per-test bounded runner **177/177 PASS**
+(0 timeouts, 0 orphan process groups, slowest test ~1.2 s), PyYAML 6.0.1 pure-Python lab
+run **177/177 OK**, no orphan processes after suite (`ps` scan). Real official Mihomo
+v1.19.36 laboratory executed only on loopback without root/TUN/routing changes; system
+route tables were fingerprinted unchanged.
+
+### Timeout investigation and hardening
+
+The independent acceptance regression was reported as TIMEOUT outside the original
+environment while the same 177 tests complete in ~6.5 s here. Investigated contributing
+risks and hardened them:
+1. Generated synthetic test scripts used `#!/usr/bin/env python3`, depending on PATH
+   interpreter selection; they now use the running interpreter (`sys.executable`).
+2. Test HTTP server teardown could join handler threads that sleep during timeout tests on
+   some Python versions; test servers now set `daemon_threads=True` and
+   `block_on_close=False`.
+3. Timeout/orphan test intentionally spawns a 30 s sleeping child; `bounded_run` kills the
+   process group, and the new bounded runner additionally enforces per-test timeout and
+   verifies the process group is gone (kill group and check `killpg(pgid, 0)`).
+4. A single global external timeout can be shorter than a shared/emulated environment's
+   startup overhead (~177 subprocess/CLI/loopback cases). Use `timeout 60s` (whole suite)
+   or the bounded per-test runner above; results are deterministic in the lab.
+5. Python 3.12 runtime remains **NOT_TESTED** (no interpreter on host); PyYAML 6.0.1 API
+   compatibility was tested using extracted pure-Python sources without global pip.
+
+## Network and authority boundaries
+
+- Mihomo API is loopback-only (`127.0.0.1`/`::1`/`localhost`): `PassiveClient` GET-only;
+  `ActiveMaintenanceClient` strictly `PUT /configs` and `GET /proxies/{name}/delay` plus
+  version/proxies reads, bounded timeouts/sizes, Bearer secret from file or `none`.
+- WARPScout execution is bounded subprocess without shell, process-group cleanup; real
+  external scans require separate OWNER GO and were not performed.
+- No production VPS access, no production Mihomo reload/config change, no push/PR/merge,
+  no Core/CI changes in this qualification.

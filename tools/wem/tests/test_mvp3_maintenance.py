@@ -25,7 +25,7 @@ BASE = 2000000000000000000
 
 def _script(tmp, name, behavior):
     log = os.path.join(tmp, name + ".calls")
-    text = """#!/usr/bin/env python3
+    text = """#!__PYTHON__
 import json, os, subprocess, sys, time
 B = json.loads(__BEHAVIOR__)
 LOG = __LOG__
@@ -94,7 +94,7 @@ else:
     emit(result([], []))
 sys.exit(0)
 """
-    text = text.replace("__BEHAVIOR__", repr(json.dumps(behavior))).replace("__LOG__", repr(log))
+    text = text.replace("__PYTHON__", sys.executable).replace("__BEHAVIOR__", repr(json.dumps(behavior))).replace("__LOG__", repr(log))
     path = os.path.join(tmp, name + ".py")
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)

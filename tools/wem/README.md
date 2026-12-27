@@ -55,13 +55,23 @@ MVP-4 adds a bounded transactional endpoint replacement path (`0.4.0-mvp4`):
 - permitted adapter (`wem/apply_adapter.py`): atomic fsync+replace config write with
   external-change gate, bounded loopback `PUT /configs` reload and functional
   `GET /proxies/{name}/delay` probe in `http_client.py` (HTTP 204 is only an
-  acknowledgement, never proof of application);
+  acknowledgement, never proof of application; rollback also reloads the restored original
+  config when the initial reload was acknowledged, and recovery reloads it when a
+  `RELOAD_ACK` event exists — reload failure => `BLOCKED_MANUAL_RECOVERY`);
 - fail-closed crash recovery (`maintenance recover` / automatic on `maintenance run`);
   failed rollback marks `BLOCKED_MANUAL_RECOVERY` and blocks subsequent automatic changes;
-- mode gates: `MONITOR_ONLY` default, `DRY_RUN` no configuration changes/network,
+- mode gates: `MONITOR_ONLY` default, `DRY_RUN` no configuration changes or Mihomo
+  API/apply calls (active Scout diagnostics remain permitted for maintenance planning),
   `AUTO_MAINTENANCE` requires explicit permission, max one replacement per cycle and per
   24 h, HEALTHY not replaced for latency, UNKNOWN/RECOVERING/common failure/cooldown block;
   DIRECT-AWG and DIALER-WG remain observation-only.
+- MVP-4 integration qualification (`WEM-M4-02`): bounded per-test runner
+  (`scripts/run_bounded_tests.py`), Python 3.8/PyYAML 5.4.1 and pure PyYAML 6.0.1
+  177/177 tests, official Mihomo v1.19.36 loopback lab (candidate validation, `PUT /configs`,
+  readback/endpoint-only diff, functional handshake verification, rollback, interrupted
+  recovery, external modification, routes unchanged). See `docs/deployment-contract.md`,
+  `docs/mvp4-upgrade-guide.md`, `docs/mvp4-test-matrix.md`; production qualification
+  remains absent.
 
 ## Limitations and generation caveat
 

@@ -22,7 +22,15 @@ preserved. DIRECT-AWG and DIALER-WG remain observation-only.
 ## Mode gates
 - OFF/disabled or `MONITOR_ONLY`: maintenance run rejected; no changes.
 - `DRY_RUN`: builds candidate, validates YAML and exact semantic diff, records
-  `DRY_RUN_VALIDATED`; file is untouched, no backup dir, no network.
+  `DRY_RUN_VALIDATED`; file is untouched, no backup dir, no managed Mihomo API call,
+  reload or functional probe. Compatibility separation (WEM-M4-02 qualification):
+  - **Maintenance DRY_RUN** (`maintenance dry-run`, MVP-3 workflow) permits active
+    WARPScout diagnostics/discovery and candidate searching without changing Mihomo.
+  - **Transaction DRY_RUN** (`maintenance run`, mode `DRY_RUN`) validates the transaction
+    plan/candidate/diff without applying configuration; active Scout diagnostics used by
+    the shared maintenance planning/gating logic remain permitted and are not Mihomo
+    configuration changes. "No network" above means no Mihomo API/apply calls, not
+    disabling permitted Scout active diagnostics.
 - `AUTO_MAINTENANCE`: explicit permission above; blocks on UNKNOWN, RECOVERING,
   common failure, cooldown, HEALTHY (no latency replacement), stale/unknown
   generation, ambiguous history, missing/ineligible candidate, active
@@ -61,10 +69,13 @@ preserved. DIRECT-AWG and DIALER-WG remain observation-only.
     generation row, insert new active row with boundary cutoff; old history
     rows/observations preserved), set maintenance state `COOLDOWN`.
 11. Any apply/verification failure: journal `ROLLING_BACK`, load backup by
-    hash, atomic restore, verify original hash. Success → `ROLLED_BACK`,
-    `rollback_result=OK`, cooldown. Failure → `ROLLBACK_FAILED` then
-    `BLOCKED_MANUAL_RECOVERY`: active `automation_blocks` row for the instance;
-    all subsequent automatic changes are refused until manual intervention.
+    hash, atomic restore, verify original hash. If the initial reload was acknowledged
+    (`RELOAD_ACK` event present), request reload of the restored original config as part
+    of rollback and journal `ROLLBACK_RELOAD_ACK`; a failed restore or failed rollback
+    reload is rollback failure. Success → `ROLLED_BACK`, `rollback_result=OK`, cooldown.
+    Failure → `ROLLBACK_FAILED` then `BLOCKED_MANUAL_RECOVERY`: active
+    `automation_blocks` row for the instance; all subsequent automatic changes are
+    refused until manual intervention.
 12. Record result, journal events, generation history and cooldown in SQLite.
 
 ## Crash recovery
@@ -75,6 +86,9 @@ On `maintenance run` (auto) or `maintenance recover`:
 - `PREPARED` + original hash → `ABORTED`; unexpected hash → block.
 - `APPLYING/APPLIED/VERIFYING/ROLLING_BACK`: original hash → rolled back;
   candidate hash → restore backup; any other hash (external edit) → block.
+- If a `RELOAD_ACK` event exists for the interrupted transaction, recovery reloads the
+  restored original config via the permitted adapter and journals `RECOVERY_RELOAD_ACK`;
+  reload failure becomes rollback failure (`BLOCKED_MANUAL_RECOVERY`).
 - Restore failure/missing or corrupt backup → `BLOCKED_MANUAL_RECOVERY` block.
 Recovery never overwrites an ambiguous/external configuration state.
 
@@ -87,9 +101,12 @@ FULL + quick_check + busy_timeout + flock.
 
 ## Dependency / deployment contract change
 Safe YAML handling uses PyYAML (`yaml.SafeLoader`, host verified 5.4.1 on
-Python 3.8.13). This is a new external dependency relative to MVP-3
-stdlib-only deployment: `PyYAML>=5.4` must be installed on the host; if it is
-missing, YAML operations fail closed with `YAML_DEPENDENCY_MISSING`. WEM keeps
+Python 3.8.13; Ubuntu 24.04 package `python3-yaml` 6.0.1-2build2 verified via
+pure-Python 6.0.1 lab run, 177/177 tests). This is a new external dependency relative to
+MVP-3 stdlib-only deployment: `PyYAML>=5.4` must be installed via the distribution
+package manager (no global pip/`--break-system-packages`); if it is missing, YAML
+operations fail closed with `YAML_DEPENDENCY_MISSING`. See `deployment-contract.md` and
+`mvp4-upgrade-guide.md`. WEM keeps
 its own tool boundary in `tools/wem/` and does not change Core/CI or
 vps-gateway-bootstrap ownership semantics; the managed YAML file must be
 explicitly configured by the operator and satisfy the owner contract above.

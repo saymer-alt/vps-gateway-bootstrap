@@ -123,7 +123,8 @@ class TransactionTests(unittest.TestCase):
         self._assert_no_secrets(r)
         self._assert_no_secrets(j)
 
-    # 2. DRY_RUN makes no configuration changes and no network calls; CLI smoke.
+    # 2. Transaction DRY_RUN makes no config changes and no Mihomo API calls;
+    #    permitted active Scout diagnostics remain active (MVP-3 compatibility).
     def test_dry_run_no_configuration_changes(self):
         cfg, cfg_path, _d, server, yaml_path, tmpdir = self._case("dryrun", mode="DRY_RUN")
         before = h4.file_sha(yaml_path)
@@ -137,6 +138,11 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(h4.read_text(yaml_path), before_text)
         self.assertFalse(os.path.exists(os.path.join(tmpdir, "backups")))
         self.assertEqual(server.requests, [])
+        # MVP-3 compatibility: active WARPScout/Scout diagnostics used by planning are
+        # permitted in DRY_RUN; only Mihomo configuration/API application is excluded.
+        scout_calls = os.path.join(tmpdir, "scout.calls")
+        self.assertTrue(os.path.isfile(scout_calls))
+        self.assertGreaterEqual(len(h4.read_text(scout_calls).strip().splitlines()), 1)
         j = h4.read_transactions(cfg)
         self.assertEqual(len(j["transactions"]), 1)
         self.assertEqual(j["transactions"][0]["stage"], "DRY_RUN_VALIDATED")
@@ -248,7 +254,7 @@ class TransactionTests(unittest.TestCase):
 
     # 7. Failed functional verification + successful rollback exact restoration; no generation advance.
     def test_functional_failure_rollback_success_exact_file_and_no_generation_advance(self):
-        cfg, _p, _d, _s, yaml_path, _t = self._case(
+        cfg, _p, _d, server, yaml_path, _t = self._case(
             "functional-fail", server_kwargs={"functional_mode": "fail"})
         before_bytes = h4.read_bytes(yaml_path)
         before_sha = hashlib.sha256(before_bytes).hexdigest()
@@ -265,6 +271,9 @@ class TransactionTests(unittest.TestCase):
         tx = j["transactions"][-1]
         self.assertEqual(tx["stage"], "ROLLED_BACK")
         self.assertEqual(tx["rollback_result"], "OK")
+        self.assertEqual(r["transaction"]["rollback_reload_ack_status"], 204)
+        self.assertIn("ROLLBACK_RELOAD_ACK", [e["stage"] for e in j["events"]])
+        self.assertGreaterEqual(sum(1 for q in server.requests if q["method"] == "PUT" and q["path"] == "/configs"), 2)
         self.assertEqual(os.stat(tx["backup_path"]).st_mode & 0o777, 0o600)
         self.assertEqual(self._state(cfg)["state"], "COOLDOWN")
 
@@ -329,6 +338,9 @@ class TransactionTests(unittest.TestCase):
                 r = recover_transactions(cfg, now_ns=BASE + 5 * SEC)
                 j = h4.read_transactions(cfg)
                 tx = j["transactions"][-1]
+                if stage in ("after_reload_request", "after_verification",
+                             "before_rollback_restore", "after_rollback"):
+                    self.assertIn("RECOVERY_RELOAD_ACK", [e["stage"] for e in j["events"]])
                 if expect_commit:
                     self.assertEqual(r["outcome"], "NOTHING_TO_RECOVER")
                     self.assertEqual(tx["stage"], "COMMITTED")
@@ -432,6 +444,14 @@ class TransactionTests(unittest.TestCase):
             con.execute("INSERT INTO proxy_generations (instance_id, proxy_name, generation_id, generation_source, profile, transport, path_kind, started_at_ns, active) VALUES ('synthetic-instance','WG-A','g1','operator_config','DIRECT-WG','wireguard','direct',1,1)")
             con.execute("INSERT INTO observations (obs_key, run_id, generation_uid, instance_id, proxy_name, source, observed_at_ns, delay_ms, success, series) VALUES ('legacy-obs',1,1,'synthetic-instance','WG-A','mihomo_history',1,20,1,'main')")
             con.execute("INSERT INTO candidates (candidate_id, instance_id, profile, transport, path_kind, proto, source, first_seen_ns, last_seen_ns, fresh_until_ns, verification_attempts, verification_successes, verification_failures, qualification, suitability, reasons_json, updated_at_ns) VALUES ('legacy-cand','synthetic-instance','DIRECT-WG','wireguard','direct','wg','scout',1,1,99,1,1,0,'TUNNEL_VERIFIED','SUITABLE','[]',1)")
+            con.execute("INSERT INTO api_failures (run_id, at_ns, endpoint, http_status, error_code, detail_redacted) VALUES (1,1,'version',503,'API_UNAVAILABLE','synthetic')")
+            con.execute("INSERT INTO observation_gaps (instance_id, proxy_name, generation_uid, run_id, gap_start_ns, gap_end_ns, detected_at_ns, reason) VALUES ('synthetic-instance','WG-A',1,1,1,2,3,'TEST_GAP')")
+            con.execute("INSERT INTO selected_exit_changes (run_id, group_name, previous_selected, new_selected, changed_at_ns) VALUES (1,'SYNTH-EXIT-GROUP','WG-B','WG-A',1)")
+            con.execute("INSERT INTO observation_conflicts (obs_key, run_id, existing_delay_ms, incoming_delay_ms, detected_at_ns) VALUES ('legacy-obs',1,20,30,1)")
+            con.execute("INSERT INTO run_group_state (run_id, group_name, selected, fixed, test_url_digest, reserve_state, members_total, members_available, observed_at_ns) VALUES (1,'SYNTH-EXIT-GROUP','WG-A','','dig','HEALTHY',2,1,1)")
+            con.execute("INSERT INTO maintenance_runs (started_at_ns, finished_at_ns, outcome, mode, config_fingerprint, summary_redacted) VALUES (1,1,'OK','DRY_RUN','fp','synthetic')")
+            con.execute("INSERT INTO maintenance_state (instance_id, proxy_name, state, state_since_ns, failure_start_ns, failure_windows, recovery_start_ns, recovery_successes, cooldown_until_ns, last_eval_ns, reasons_json) VALUES ('synthetic-instance','WG-A','FAILURE_CONFIRMED',1,1,1,NULL,0,NULL,1,'[\"SYNTH\"]')")
+            con.execute("INSERT INTO active_verifications (run_id, instance_id, proxy_name, candidate_id, generation_uid, observed_at_ns, source, check_kind, profile, attempts_total, attempts_success, success, reason_code, detail_redacted) VALUES (1,'synthetic-instance','WG-A','legacy-cand',1,1,'maintenance.active.current','current','DIRECT-WG',1,1,1,'OK','synthetic')")
             con.execute("PRAGMA user_version = 2")
             con.commit()
         finally:
@@ -440,8 +460,18 @@ class TransactionTests(unittest.TestCase):
         try:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "3")
-            self.assertEqual(storage.count_table(conn, "observations"), 1)
-            self.assertEqual(storage.count_table(conn, "candidates"), 1)
+            expected_counts = {
+                "monitor_runs": 1, "proxy_generations": 1, "observations": 1,
+                "api_failures": 1, "observation_gaps": 1, "selected_exit_changes": 1,
+                "observation_conflicts": 1, "run_group_state": 1,
+                "maintenance_runs": 1, "maintenance_state": 1, "active_verifications": 1,
+                "candidates": 1,
+            }
+            for table, count in expected_counts.items():
+                self.assertEqual(storage.count_table(conn, table), count, table)
+            self.assertEqual(
+                conn.execute("SELECT state FROM maintenance_state WHERE proxy_name='WG-A'").fetchone()[0],
+                "FAILURE_CONFIRMED")
             cols = {row[1] for row in conn.execute("PRAGMA table_info(candidates)").fetchall()}
             self.assertIn("endpoint", cols)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -453,6 +483,7 @@ class TransactionTests(unittest.TestCase):
         conn2 = storage.open_db(db, readonly=True)
         try:
             self.assertEqual(storage.count_table(conn2, "observations"), 1)
+            self.assertEqual(storage.count_table(conn2, "maintenance_state"), 1)
         finally:
             storage.close_db(conn2)
 

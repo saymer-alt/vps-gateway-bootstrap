@@ -33,9 +33,24 @@ and a `transaction` section.
   timeout, external edit, crash matrix, recovery, migration, concurrency, four-instance
   isolation, secret redaction).
 
-### Limitations
-- Synthetic/loopback/temp DB only; real Mihomo v1.19.36 was not installed
-  (`NOT_TESTED`); production VPS/Mihomo not touched; no production qualification.
+### Integration qualification (WEM-M4-02)
+- Real official Mihomo v1.19.36 (GitHub release asset SHA-256 verified, commit
+  `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0`) tested in an isolated loopback laboratory:
+  candidate config test, real `PUT /configs` (204), functional verification by observing
+  WireGuard handshake UDP destination, rollback, interrupted recovery, external config
+  modification, route tables unchanged.
+- Rollback now requests reload of restored original config when the initial reload was
+  acknowledged (failure => `BLOCKED_MANUAL_RECOVERY`); recovery reloads when `RELOAD_ACK`
+  exists; `ROLLBACK_RELOAD_ACK`/`RECOVERY_RELOAD_ACK` journal events added. YAML semantic
+  `diff_paths` now lists only actually changed fields.
+- Reproducible deployment contract and upgrade guide (`docs/deployment-contract.md`,
+  `docs/mvp4-upgrade-guide.md`); PyYAML Ubuntu 24.04 package 6.0.1 compatibility tested
+  with extracted pure-Python sources (no global pip); bounded per-test runner
+  `scripts/run_bounded_tests.py` (177/177, 0 timeouts/orphans); test script interpreter
+  and HTTP server teardown hardened. Backlog adds `POSSIBLE_UPSTREAM_NETWORK_INCIDENT`.
+- Detailed limitations: synthetic/loopback/temp DB only; real Mihomo lab does not
+  establish full WireGuard tunnel connectivity; Python 3.12 runtime NOT_TESTED; production
+  VPS/Mihomo not touched; `PRODUCTION_QUALIFIED=false`; no production qualification.
 - `DIRECT-AWG`/`DIALER-WG` remain observation-only; no physical VPS rollout.
 
 ## WEM 0.2.0-mvp2 — Passive Mihomo Monitor & History

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -102,8 +103,13 @@ def read_bytes(path):
 
 def make_scout_script(tmpdir, name="scout.py"):
     path = os.path.join(tmpdir, name)
-    text = """#!/usr/bin/env python3
-import json, sys
+    text = """#!%s
+import json, os, sys
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "scout.calls"), "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\\n")
+except OSError:
+    pass
 args = sys.argv[1:]
 if not args or args[0] != "scan":
     sys.exit(2)
@@ -111,7 +117,7 @@ print(json.dumps({
     "$schema": "https://raw.githubusercontent.com/vernette/warpscout/master/schema/warpscout-v1.schema.json",
     "version": 1, "proto": "wg", "total": 0, "working_count": 0, "best": None,
     "picks": [], "working": [], "torn": []}))
-"""
+""" % sys.executable
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     os.chmod(path, 0o700)
@@ -401,6 +407,8 @@ class ActiveMihomoServer:
 
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._httpd.daemon_threads = True
+        if hasattr(self._httpd, "block_on_close"):
+            self._httpd.block_on_close = False
         self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.01})
         self._thread.daemon = True
         self._thread.start()
