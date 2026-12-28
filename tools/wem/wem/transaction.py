@@ -846,7 +846,20 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
     now_ns = int(now_ns)
     deadline = time.monotonic() + float(getattr(mcfg, "cycle_time_budget_s", 480))
     if adapter is None:
-        adapter = build_managed_adapter(config, allow_network=(mcfg.mode == "AUTO_MAINTENANCE"))
+        try:
+            adapter = build_managed_adapter(config, allow_network=(mcfg.mode == "AUTO_MAINTENANCE"))
+        except TransactionError as exc:
+            report = _base_report(config, mcfg.mode, now_ns, "BLOCKED", 3)
+            report["errors"].append({"code": exc.code, "message": exc.message})
+            report["transaction"] = {
+                "outcome": "BLOCKED",
+                "stage": "PREFLIGHT",
+                "reason_codes": [exc.code],
+                "backup_created": False,
+                "rollback_result": None,
+                "generation_advanced": False,
+            }
+            return report
     parent = os.path.dirname(config.storage.lock_path)
     if parent and not os.path.isdir(parent):
         try:

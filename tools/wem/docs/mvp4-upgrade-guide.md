@@ -194,6 +194,50 @@ data migration needed). It changes the broker unit and backup metadata contract:
    previous unit files, `sudo systemctl daemon-reload`. Config and SQLite schemas are
    unchanged; preserve `/var/lib/wem-broker/` backups for analysis. Mihomo is untouched.
 
+## 5d. M4-06A-R1 cold-boot transactional broker dependency (same version `0.4.0-mvp4`)
+
+This release fixes the EE incident where the first Maintenance after a VPS reboot ran
+with the static broker inactive and no Unix socket. Keep `DRY_RUN` as the default and do
+not enable `AUTO_MAINTENANCE` without separate OWNER GO.
+
+1. Stop WEM Maintenance timer and broker (never stop Mihomo):
+   `sudo systemctl stop wem-maintenance.timer wem-maintenance.service wem-config-broker.service`.
+2. Migrate from M4-04 and include the M4-05 StateDirectory repair: replace `/opt/wem`
+   with this release after SHA-256 verification; pre-create `/var/lib/wem-broker` as
+   `root:root 0700` (`sudo install -d -o root -g root -m 0700 /var/lib/wem-broker`) and,
+   if upgrading from the M4-04 `StateDirectory` layout, repair ownership without deleting
+   backups (`sudo chown -R root:root /var/lib/wem-broker`). Confirm
+   `/var/lib/wem-broker/backups` is `root:root 0700` and every backup file is `root:root
+   0600`; preserve them for rollback/analysis.
+3. Install the canonical broker unit `systemd/wem-config-broker.service` (no
+   `StateDirectory=`; `Type=notify`; bounded restart) and verify:
+   `sudo systemctl daemon-reload`; `sudo systemctl start wem-config-broker.service`;
+   `systemctl show wem-config-broker.service -p ActiveState -p SubState -p NRestarts -p Type`
+   and `sudo stat -c '%U:%G %a %n' /run/wem/config-broker.sock` (expect `root:wem 660`).
+4. For deployments with `transaction.broker_socket` configured, install the separate
+   transactional drop-in (do NOT add a global dependency to the base unit):
+   `sudo install -D -m 0644 /opt/wem/systemd/wem-maintenance-broker.conf /etc/systemd/system/wem-maintenance.service.d/10-broker.conf`.
+   It must contain `[Unit]`, `Requires=wem-config-broker.service`, and
+   `After=wem-config-broker.service`. Keep the base `wem-maintenance.service` without
+   `Requires=`/`After=wem-config-broker.service`; configurations without a broker must
+   continue using the direct-file path. Run `sudo systemd-analyze verify
+   /etc/systemd/system/wem-maintenance.service /etc/systemd/system/wem-maintenance.service.d/10-broker.conf`
+   and check `systemctl list-dependencies wem-maintenance.service` includes the broker.
+5. Verify **automatic** start at next boot without touching Mihomo: after an OWNER
+   reboot window, check `systemctl is-active wem-config-broker.service`,
+   `systemctl is-active wem-maintenance.timer`, socket `root:wem 660`, broker
+   `NRestarts=0`, and that the scheduled Maintenance journal shows exit 0/3 (no
+   `INTERNAL_ERROR`). A direct `maintenance run --json` with the broker stopped must
+   show structured `BROKER_UNAVAILABLE` (outcome `BLOCKED`, exit 3) and leave Mihomo YAML
+   unchanged; Monitor must continue without broker. Do not claim full reboot lab PASS
+   from static verification alone — record the actual reboot/service journal evidence.
+6. Rollback: stop `wem-maintenance.timer` and `wem-config-broker.service`; restore
+   `/opt/wem.wem-prev` and the previous unit/drop-in files (remove
+   `wem-maintenance.service.d/10-broker.conf` if rolling back past this release);
+   `sudo systemctl daemon-reload`. Config/SQLite schemas are unchanged; keep
+   `/var/lib/wem-broker/backups` intact and verify ownership after rollback. Mihomo is
+   untouched. Re-enable only operator-approved timers.
+
 ## 6. Package checksum
 
 Verify `wem-0.4.0-mvp4.tar.gz` against its published SHA-256 before extraction. The

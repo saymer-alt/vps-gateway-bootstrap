@@ -63,6 +63,16 @@ YAML is unaffected).
   and `PYTHONPATH=/opt/wem`; **no `MemoryDenyWriteExecute`** because official WARPScout
   v0.19.0 crashes with SIGSEGV under it (WEM-M4-03 qualification). `TimeoutStartSec=600s`,
   `TimeoutStopSec=15s`, `maintenance.cycle_time_budget_s` default 480 bounds Scout work.
+- Transactional broker dependency (M4-06A-R1): when `transaction.broker_socket` is
+  configured, install the separate drop-in `systemd/wem-maintenance-broker.conf` as
+  `/etc/systemd/system/wem-maintenance.service.d/10-broker.conf` with
+  `Requires=wem-config-broker.service` and `After=wem-config-broker.service`. This makes
+  the static broker start before scheduled Maintenance after a VPS reboot and waits for
+  its `Type=notify` `READY=1` readiness (bounded by broker `TimeoutStartSec=15s`). The
+  base `wem-maintenance.service` intentionally has no global broker dependency, so
+  direct-file configurations and Monitor remain broker-independent. Direct CLI
+  `maintenance run` without a broker fails closed with structured
+  `BROKER_UNAVAILABLE` (outcome `BLOCKED`, exit 3), and Monitor never requires the broker.
 - SQLite schema `PRAGMA user_version=3`; transactional migration v1/v2→v3 preserves
   history; backup/rollback procedure is in `docs/mvp4-upgrade-guide.md`.
 - `MONITOR_ONLY` default; `maintenance dry-run` is the MVP-3 active diagnostic/planning
