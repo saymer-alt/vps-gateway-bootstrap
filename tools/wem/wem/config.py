@@ -1,4 +1,5 @@
 """Strict JSON configuration loading/validation for WEM (schema v1 mock, schema v2 monitor)."""
+import ipaddress
 import json
 import math
 import os
@@ -179,6 +180,7 @@ class AllowlistEntry:
     path_kind: str
     profile: Optional[str] = None
     generation: Optional[str] = None
+    active_endpoint: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -221,6 +223,47 @@ class StorageConfig:
 
 
 @dataclass(frozen=True)
+class MaintenanceConfig:
+    enabled: bool
+    mode: str
+    active_checks_enabled: bool
+    scout_executable: str
+    sustained_failure_min_duration_s: int = 900
+    sustained_failure_min_windows: int = 3
+    active_failure_repeats: int = 3
+    recovery_stable_duration_s: int = 900
+    recovery_min_successes: int = 5
+    cooldown_s: int = 1800
+    common_failure_min_proxies: int = 2
+    common_failure_window_s: int = 300
+    scout_timeout_s: int = 120
+    scout_max_stdout_bytes: int = 4194304
+    scout_max_stderr_bytes: int = 65536
+    scout_max_candidates: int = 20
+    scout_retries: int = 0
+    scout_request_timeout_s: int = 2
+    scout_account_file: Optional[str] = None
+    scout_stream_json: bool = False
+    candidate_ttl_s: int = 21600
+    active_retention_days: int = 30
+    candidate_retention_days: int = 30
+    generation_history_retention_days: int = 365
+    cycle_time_budget_s: int = 480
+    auto_maintenance_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class TransactionConfig:
+    config_path: str
+    proxy_name: str
+    backup_dir: str
+    owner_uid: Optional[int] = None
+    owner_gid: Optional[int] = None
+    functional_repeats: int = 2
+    broker_socket: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Config:
     schema_version: int
     mihomo: MihomoConfig
@@ -231,6 +274,8 @@ class Config:
     instance_id: Optional[str] = None
     monitor: Optional[MonitorConfig] = None
     storage: Optional[StorageConfig] = None
+    maintenance: Optional[MaintenanceConfig] = None
+    transaction: Optional[TransactionConfig] = None
 
 
 def _parse_secret_ref(secret_ref: Any, allow_none: bool) -> Tuple[str, str]:
@@ -323,7 +368,7 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
             obj = _expect_allowed(
                 item,
                 ["name", "transport", "path_kind", "profile"],
-                ["name", "transport", "path_kind", "profile", "generation"],
+                ["name", "transport", "path_kind", "profile", "generation", "active_endpoint"],
                 "CONFIG_ALLOWLIST_INVALID",
                 "allowlist[%d]" % idx,
             )
@@ -361,7 +406,24 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
                 generation = obj["generation"]
                 if not _is_str(generation) or not SAFE_TOKEN_RE.match(generation):
                     raise ConfigError("CONFIG_ALLOWLIST_INVALID", "generation must match [A-Za-z0-9._-]{1,64}")
-        allow.append(AllowlistEntry(name, transport, path_kind, profile, generation))
+        active_endpoint = None
+        if allow_passive and obj.get("active_endpoint") is not None:
+            ae = obj["active_endpoint"]
+            if not _is_str(ae) or any(ch.isspace() for ch in ae):
+                raise ConfigError("CONFIG_ALLOWLIST_INVALID", "active_endpoint must be a canonical ip:port string")
+            try:
+                if ae.startswith("["):
+                    host, port_text = ae[1:].split("]:", 1)
+                else:
+                    host, port_text = ae.rsplit(":", 1)
+                ipaddress.ip_address(host)
+                port = int(port_text)
+                if port < 1 or port > 65535:
+                    raise ValueError("port")
+            except (ValueError, IndexError):
+                raise ConfigError("CONFIG_ALLOWLIST_INVALID", "active_endpoint must be a canonical ip:port string") from None
+            active_endpoint = ae
+        allow.append(AllowlistEntry(name, transport, path_kind, profile, generation, active_endpoint))
 
     # Health policy.
     hp = _expect_object(
@@ -460,6 +522,107 @@ def _parse_common_sections(data: Dict[str, Any], allow_none_secret: bool, allow_
     return mihomo, scout, tuple(allow), health, mass_guard, monitor, storage, instance_id
 
 
+def _parse_maintenance(value: Any) -> MaintenanceConfig:
+    fields = [
+        "enabled", "mode", "active_checks_enabled", "scout_executable",
+        "sustained_failure_min_duration_s", "sustained_failure_min_windows",
+        "active_failure_repeats", "recovery_stable_duration_s", "recovery_min_successes",
+        "cooldown_s", "common_failure_min_proxies", "common_failure_window_s",
+        "scout_timeout_s", "scout_max_stdout_bytes", "scout_max_stderr_bytes",
+        "scout_max_candidates", "scout_retries", "scout_request_timeout_s",
+        "scout_account_file", "scout_stream_json", "candidate_ttl_s",
+        "active_retention_days", "candidate_retention_days", "generation_history_retention_days",
+        "cycle_time_budget_s", "auto_maintenance_enabled",
+    ]
+    obj = _expect_allowed(value, ["enabled", "mode", "active_checks_enabled", "scout_executable"], fields, "CONFIG_INVALID", "maintenance")
+    if type(obj["enabled"]) is not bool or type(obj["active_checks_enabled"]) is not bool:
+        raise ConfigError("CONFIG_TYPE", "maintenance.enabled and active_checks_enabled must be booleans")
+    if obj["mode"] not in ("MONITOR_ONLY", "DRY_RUN", "AUTO_MAINTENANCE"):
+        raise ConfigError("CONFIG_VALUE", "maintenance.mode must be MONITOR_ONLY, DRY_RUN or AUTO_MAINTENANCE")
+    auto_flag = obj.get("auto_maintenance_enabled", False)
+    if type(auto_flag) is not bool:
+        raise ConfigError("CONFIG_TYPE", "maintenance.auto_maintenance_enabled must be a boolean")
+    if obj["mode"] == "AUTO_MAINTENANCE":
+        if not obj["enabled"] or not obj["active_checks_enabled"] or not auto_flag:
+            raise ConfigError("CONFIG_AUTO_MAINTENANCE_NOT_AUTHORIZED",
+                              "AUTO_MAINTENANCE requires enabled=true, active_checks_enabled=true and auto_maintenance_enabled=true")
+    elif auto_flag:
+        raise ConfigError("CONFIG_MODE_CONFLICT", "auto_maintenance_enabled=true requires maintenance.mode=AUTO_MAINTENANCE")
+    exe = obj["scout_executable"]
+    if not _is_str(exe) or not exe or not os.path.isabs(exe) or any(ch in exe for ch in ("\n", "\r", "\x00")):
+        raise ConfigError("CONFIG_VALUE", "maintenance.scout_executable must be an absolute path")
+    def ri(name, default, low, high):
+        return _expect_int(obj.get(name, default), low, high, "CONFIG_VALUE", "maintenance." + name)
+    account_file = obj.get("scout_account_file")
+    if account_file is not None:
+        if not _is_str(account_file) or not account_file or not os.path.isabs(account_file) or any(ch in account_file for ch in ("\n", "\r", "\x00")):
+            raise ConfigError("CONFIG_VALUE", "maintenance.scout_account_file must be an absolute path or null")
+    stream_json = obj.get("scout_stream_json", False)
+    if type(stream_json) is not bool:
+        raise ConfigError("CONFIG_TYPE", "maintenance.scout_stream_json must be a boolean")
+    return MaintenanceConfig(
+        obj["enabled"], obj["mode"], obj["active_checks_enabled"], exe,
+        ri("sustained_failure_min_duration_s", 900, 1, 86400),
+        ri("sustained_failure_min_windows", 3, 1, 100),
+        ri("active_failure_repeats", 3, 1, 10),
+        ri("recovery_stable_duration_s", 900, 1, 86400),
+        ri("recovery_min_successes", 5, 1, 100),
+        ri("cooldown_s", 1800, 1, 86400),
+        ri("common_failure_min_proxies", 2, 1, 100),
+        ri("common_failure_window_s", 300, 1, 86400),
+        ri("scout_timeout_s", 120, 1, 600),
+        ri("scout_max_stdout_bytes", 4194304, 64, 16777216),
+        ri("scout_max_stderr_bytes", 65536, 64, 16777216),
+        ri("scout_max_candidates", 20, 1, 1000),
+        ri("scout_retries", 0, 0, 3),
+        ri("scout_request_timeout_s", 2, 1, 60),
+        account_file,
+        stream_json,
+        ri("candidate_ttl_s", 21600, 1, 30 * 86400),
+        ri("active_retention_days", 30, 1, 365),
+        ri("candidate_retention_days", 30, 1, 365),
+        ri("generation_history_retention_days", 365, 1, 3650),
+        ri("cycle_time_budget_s", 480, 30, 3000),
+        auto_maintenance_enabled=auto_flag,
+    )
+
+
+def _parse_transaction(value: Any, allowlist: Tuple[AllowlistEntry, ...]) -> TransactionConfig:
+    obj = _expect_allowed(
+        value,
+        ["config_path", "proxy_name", "backup_dir"],
+        ["config_path", "proxy_name", "backup_dir", "owner_uid", "owner_gid", "functional_repeats", "broker_socket"],
+        "CONFIG_INVALID",
+        "transaction",
+    )
+    for label, field in (("transaction.config_path", obj["config_path"]), ("transaction.backup_dir", obj["backup_dir"])):
+        if not _is_str(field) or not field or not os.path.isabs(field) or any(ch in field for ch in ("\n", "\r", "\x00")):
+            raise ConfigError("CONFIG_VALUE", label + " must be an absolute path")
+    broker_socket = obj.get("broker_socket")
+    if broker_socket is not None:
+        if (not _is_str(broker_socket) or not broker_socket or not os.path.isabs(broker_socket)
+                or any(ch in broker_socket for ch in ("\n", "\r", "\x00"))):
+            raise ConfigError("CONFIG_VALUE", "transaction.broker_socket must be an absolute path or null")
+    proxy_name = obj["proxy_name"]
+    if not _is_str(proxy_name) or not proxy_name.strip() or any(ord(ch) < 32 for ch in proxy_name):
+        raise ConfigError("CONFIG_VALUE", "transaction.proxy_name is invalid")
+    match = [e for e in allowlist if e.name == proxy_name]
+    if len(match) != 1:
+        raise ConfigError("CONFIG_TRANSACTION_TARGET_INVALID", "transaction.proxy_name must match one allowlist proxy")
+    entry = match[0]
+    if entry.profile != "DIRECT-WG" or entry.transport != "wireguard" or entry.path_kind != "direct":
+        raise ConfigError("CONFIG_TRANSACTION_TARGET_INVALID", "only DIRECT-WG direct wireguard proxy can be managed")
+    owner_uid = None
+    owner_gid = None
+    if obj.get("owner_uid") is not None:
+        owner_uid = _expect_int(obj["owner_uid"], 0, 4294967295, "CONFIG_VALUE", "transaction.owner_uid")
+    if obj.get("owner_gid") is not None:
+        owner_gid = _expect_int(obj["owner_gid"], 0, 4294967295, "CONFIG_VALUE", "transaction.owner_gid")
+    repeats = _expect_int(obj.get("functional_repeats", 2), 1, 5, "CONFIG_VALUE", "transaction.functional_repeats")
+    return TransactionConfig(obj["config_path"], proxy_name, obj["backup_dir"], owner_uid, owner_gid, repeats,
+                             broker_socket)
+
+
 def validate_config_data(data: Any) -> Config:
     if type(data) is not dict:
         raise ConfigError("CONFIG_INVALID", "config must be an object")
@@ -477,14 +640,21 @@ def validate_config_data(data: Any) -> Config:
         )
         mihomo, scout, allow, health, mass_guard, _monitor, _storage, _instance = _parse_common_sections(data, False, False)
         return Config(1, mihomo, scout, allow, health, mass_guard)
-    _expect_object(
+    _expect_allowed(
         data,
         ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard"],
+        ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard", "maintenance", "transaction"],
         "CONFIG_INVALID",
         "config",
     )
     mihomo, scout, allow, health, mass_guard, monitor, storage, instance_id = _parse_common_sections(data, True, True)
-    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage)
+    maintenance = _parse_maintenance(data["maintenance"]) if "maintenance" in data else None
+    transaction = _parse_transaction(data["transaction"], allow) if "transaction" in data else None
+    if maintenance is not None and maintenance.mode == "AUTO_MAINTENANCE" and transaction is None:
+        raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "AUTO_MAINTENANCE requires a transaction section")
+    if maintenance is not None and maintenance.mode == "DRY_RUN" and maintenance.auto_maintenance_enabled:
+        raise ConfigError("CONFIG_MODE_CONFLICT", "DRY_RUN cannot enable automatic maintenance")
+    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage, maintenance, transaction)
 
 
 def load_config(path: str) -> Config:

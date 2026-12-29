@@ -46,5 +46,27 @@ M2-02 total tests: 125 PASS on Python 3.8.13 (83 MVP-1 + 42 MVP-2).
 - MVP3: qualification/dry-run, nested/cascade functional diagnostics, Monitor/Maintenance
   overlap completion, replacement planning/candidate comparison, UDP/DNS qualification.
 - MVP4: permitted automatic maintenance, transactional apply/post-check/rollback.
+  (MVP-4 local transaction implementation/qualification is synthetic/loopback only;
+  production automatic changes remain disabled.)
 - Production qualification for EE, DIRECT-AWG and DIALER-WG requires OWNER GO and runtime
   evidence; no production tests were performed in M2-02.
+
+## MVP-4 operational backlog (added WEM-M4-02, not implemented)
+
+- **POSSIBLE_UPSTREAM_NETWORK_INCIDENT** — `OPEN_BACKLOG`, scope deferred; do not expand
+  MVP-4 implementation. OWNER observation on the EE VPS (2026-12-26 ~23:36 MSK): common
+  degradation of three WARP connections followed by partial spontaneous recovery; the
+  hoster reported connectivity problems on 26.12.2026; the pilot VPS IP was not in the
+  published affected-subnet list and causal relation is **NOT_ESTABLISHED**. Real IPs and
+  operational evidence are not included in public files.
+- Required follow-up items:
+  1. **Independent direct-network control checks** — bounded direct egress/reachability
+     checks independent of Mihomo/WARP endpoints (time-separated, with source/timestamp
+     metadata; no external WARP scans or production changes without separate OWNER GO).
+  2. **Distinguish endpoint failure from shared upstream failure** — correlate WARP/
+     Mihomo evidence with independent direct controls; historical share alone never proves
+     endpoint failure or a cause; shared upstream failure must not trigger endpoint
+     replacement.
+  3. Keep `UNKNOWN`, stale/insufficient evidence, common-failure guard and fail-closed
+     routing semantics; no automatic mass replacement.
+- Status: backlog only; no production probe, no new external scan, no automatic action.

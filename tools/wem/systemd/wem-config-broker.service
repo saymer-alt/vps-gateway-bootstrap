@@ -1,0 +1,71 @@
+# WEM privileged config broker — root-owned, single managed Mihomo YAML.
+# NOT PRODUCTION QUALIFIED until OWNER installs it after acceptance.
+#
+# The broker performs only strict inspection, endpoint-only YAML patch, atomic
+# write/restore and root:root 0600 backups for the ONE config path configured in
+# /etc/wem/wem-broker.json. WEM (user wem) stays unprivileged and talks to it
+# over AF_UNIX with SO_PEERCRED (allowed_uid) enforcement. Adjust
+# ReadWritePaths to the directory of transaction.config_path on the host.
+#
+# F01 runtime credentials (verified empirically, no CAP_CHOWN):
+# - Group=wem: the broker process creates the socket with gid=wem (its primary
+#   group), so no chown/chgrp to wem is needed. CapabilityBoundingSet stays empty.
+# - SupplementaryGroups=root: the broker owns temp/backup files (uid 0) and may
+#   chgrp them from wem to root only because it is a member of group root; this
+#   preserves root:root 0600 without CAP_CHOWN.
+# - Type=notify + sd_notify(READY=1) after bind/verification makes socket
+#   readiness explicit; Restart is bounded (5 starts / 60 s, no restart on
+#   configuration errors exit 2).
+#
+# WEM-M4-05 StateDirectory finding: do NOT use StateDirectory= for the broker
+# or its backup tree. systemd resets ownership of StateDirectory contents to
+# User=/Group= on every start, which recursively changes root:root 0600 backup
+# files to root:wem. The installer pre-creates /var/lib/wem-broker as
+# root:root 0700; the broker creates /var/lib/wem-broker/backups (root:root
+# 0700) and backup files (root:root 0600) itself and verifies them fail-closed.
+[Unit]
+Description=WEM privileged config broker (single managed Mihomo YAML; NOT PRODUCTION QUALIFIED)
+After=local-fs.target
+Before=wem-maintenance.timer
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StartLimitAction=none
+
+[Service]
+Type=notify
+User=root
+Group=wem
+SupplementaryGroups=root
+ExecStart=/usr/bin/python3 -I /opt/wem/libexec/wem-config-broker.py --config /etc/wem/wem-broker.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=2s
+RestartPreventExitStatus=2
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+RuntimeDirectory=wem
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+PrivateDevices=true
+PrivateTmp=true
+ReadOnlyPaths=/opt/wem /etc/wem
+ReadWritePaths=/etc/mihomo /var/lib/wem-broker
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SyslogIdentifier=wem-config-broker

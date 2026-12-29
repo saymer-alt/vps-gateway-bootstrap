@@ -1,3 +1,3 @@
-"""WEM — WARP Endpoint Manager MVP-2 (MONITOR_ONLY passive monitor)."""
-__version__ = "0.2.0-mvp2"
+"""WEM — WARP Endpoint Manager MVP-3 (MONITOR_ONLY + DRY_RUN maintenance)."""
+__version__ = "0.4.0-mvp4"
 TOOL_NAME = "wem"

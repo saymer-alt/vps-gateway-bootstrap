@@ -1,4 +1,4 @@
-"""Command-line interface for WEM 0.2.0-mvp2 (MVP-1 mock + MVP-2 passive MONITOR_ONLY)."""
+"""Command-line interface for WEM 0.3.0-mvp3 (MONITOR_ONLY + DRY_RUN maintenance)."""
 import argparse
 import json
 import sys
@@ -17,9 +17,17 @@ from .models import (
     EXIT_STORAGE,
     EXIT_USAGE,
     FixtureError,
+    ScoutError,
     StorageError,
 )
+from .maintenance import render_maintenance_human, render_maintenance_json, run_maintenance_dry_run
 from .monitor import run_monitor_once
+from .transaction import (
+    recover_transactions,
+    render_transaction_human,
+    render_transaction_json,
+    run_maintenance_transaction,
+)
 from .redact import redact_text
 from .report import render_human, render_json, render_json as render_legacy_json
 from .report_v2 import render_history_human, render_json as render_v2_json, render_monitor_human, render_status_human
@@ -76,6 +84,19 @@ def build_parser() -> argparse.ArgumentParser:
     history_p.add_argument("--proxy", dest="proxy", default=None, help="allowlisted proxy name")
     history_p.add_argument("--window", dest="window", default=None, help="history window: 15m, 1h, 24h or 7d")
     history_p.add_argument("--limit", dest="limit", type=int, default=100, help="maximum recent observations to show")
+
+    maint_p = sub.add_parser("maintenance", help="bounded DRY_RUN maintenance commands (no automatic changes)")
+    maint_sub = maint_p.add_subparsers(dest="maintenance_command")
+    dry_p = maint_sub.add_parser("dry-run", help="run one DRY_RUN diagnostic and planning cycle")
+    _add_common_overrides(dry_p)
+    dry_p.add_argument("--scout-executable", dest="scout_executable", default=None,
+                       help="explicit bounded Scout executable override (absolute path)")
+    run_p = maint_sub.add_parser("run", help="run one transactional maintenance cycle (DRY_RUN or explicit AUTO_MAINTENANCE)")
+    _add_common_overrides(run_p)
+    run_p.add_argument("--scout-executable", dest="scout_executable", default=None,
+                       help="explicit bounded Scout executable override (absolute path)")
+    rec_p = maint_sub.add_parser("recover", help="recover interrupted transactions from the durable journal")
+    _add_common_overrides(rec_p)
     return parser
 
 
@@ -233,6 +254,36 @@ def run(argv: Optional[List[str]] = None) -> int:
             return EXIT_INTERNAL
         print(render_v2_json(report) if json_out else render_history_human(report))
         return EXIT_OK
+    if command == "maintenance":
+        maint_cmd = getattr(args, "maintenance_command", None)
+        if maint_cmd not in ("dry-run", "run", "recover"):
+            parser.print_help(sys.stderr)
+            return EXIT_USAGE
+        config_path = getattr(args, "config", None)
+        json_out = bool(getattr(args, "json", False))
+        if not config_path:
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
+        try:
+            config = load_config(config_path)
+            if maint_cmd == "dry-run":
+                report = run_maintenance_dry_run(config, scout_executable=getattr(args, "scout_executable", None))
+            elif maint_cmd == "run":
+                report = run_maintenance_transaction(config, scout_executable=getattr(args, "scout_executable", None))
+            else:
+                report = recover_transactions(config)
+        except (ConfigError, ScoutError) as exc:
+            return _emit_usage_error(exc.code, exc.message, json_out)
+        except StorageError as exc:
+            print(_error_text(exc.code, exc.message), file=sys.stderr)
+            return EXIT_STORAGE
+        except Exception:
+            print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
+            return EXIT_INTERNAL
+        if maint_cmd == "dry-run":
+            print(render_maintenance_json(report) if json_out else render_maintenance_human(report))
+        else:
+            print(render_transaction_json(report) if json_out else render_transaction_human(report))
+        return int(report.get("exit_code", EXIT_ATTENTION))
     parser.print_help(sys.stderr)
     return EXIT_USAGE
 

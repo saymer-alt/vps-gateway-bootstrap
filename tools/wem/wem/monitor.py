@@ -20,7 +20,7 @@ from .history import (
 )
 from .http_client import PassiveClient
 from .mihomo_mock import MockMihomo
-from .models import ApiError, FixtureError, GenerationError, HistoryError, StorageError
+from .models import ApiError, FixtureError, GenerationError, HistoryError, StorageError, TOOL_VERSION
 from .redact import redact_text
 from .secret import read_secret
 from .storage import (
@@ -365,7 +365,7 @@ def _api_failure_result(config, now_ns, error_code, api_status, generation_overr
     return {
         "schema_version": 2,
         "tool": "wem",
-        "version": "0.2.0-mvp2",
+        "version": TOOL_VERSION,
         "mode": "MONITOR_ONLY",
         "generated_at": iso_utc_ns(now_ns),
         "automatic_changes_allowed": False,
@@ -412,7 +412,7 @@ def run_monitor_once(config, live=False, mock_fixture=None, db_override=None, no
         return {
             "schema_version": 2,
             "tool": "wem",
-            "version": "0.2.0-mvp2",
+            "version": TOOL_VERSION,
             "mode": "MONITOR_ONLY",
             "generated_at": iso_utc_ns(now_ns),
             "automatic_changes_allowed": False,
@@ -662,7 +662,7 @@ def run_monitor_once(config, live=False, mock_fixture=None, db_override=None, no
         result = {
             "schema_version": 2,
             "tool": "wem",
-            "version": "0.2.0-mvp2",
+            "version": TOOL_VERSION,
             "mode": "MONITOR_ONLY",
             "generated_at": iso_utc_ns(now_ns),
             "automatic_changes_allowed": False,

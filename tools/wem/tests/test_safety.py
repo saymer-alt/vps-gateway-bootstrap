@@ -22,28 +22,51 @@ class SafetyTripwireTests(unittest.TestCase):
     def test_no_network_or_subprocess_imports_or_calls(self):
         forbidden_modules = {"socket", "http", "subprocess", "requests", "ssl", "ftplib", "smtplib"}
         forbidden_calls = {"system", "popen", "spawn", "execv", "execl", "eval", "exec"}
-        # MVP-2 adds exactly one designated live transport module. Network imports are
-        # allowed only there; all other production modules remain socket/network-free.
+        # Network imports are allowed only in http_client.py; subprocess imports only in
+        # the bounded Scout runner. M4-03 adds a locally restricted AF_UNIX config broker
+        # socket in config_broker.py (verified below to reference AF_UNIX only, no
+        # AF_INET/AF_INET6/HTTP). All other production modules remain network-free.
         network_allowed_files = {"http_client.py"}
+        unix_socket_allowed_files = {"config_broker.py"}
+        subprocess_allowed_files = {"scout_runner.py"}
         for path in self._py_files():
-            allowed = os.path.basename(path) in network_allowed_files
+            base = os.path.basename(path)
             with open(path, "r", encoding="utf-8") as fh:
                 tree = ast.parse(fh.read(), filename=path)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        if not (allowed and top == "http"):
+                        if top == "subprocess":
+                            self.assertIn(base, subprocess_allowed_files, path)
+                        elif top == "socket":
+                            self.assertIn(base, unix_socket_allowed_files, path)
+                        elif not (base in network_allowed_files and top == "http"):
                             self.assertNotIn(top, forbidden_modules, path)
                         if top == "urllib":
                             self.assertEqual(alias.name, "urllib.parse", path)
                 elif isinstance(node, ast.ImportFrom):
                     mod = node.module or ""
                     top = mod.split(".")[0]
-                    if not (allowed and top == "http"):
+                    if top == "subprocess":
+                        self.assertIn(base, subprocess_allowed_files, path)
+                    elif top == "socket":
+                        self.assertIn(base, unix_socket_allowed_files, path)
+                    elif not (base in network_allowed_files and top == "http"):
                         self.assertNotIn(top, forbidden_modules, path)
                     if top == "urllib":
                         self.assertEqual(mod, "urllib.parse", path)
+                if base in subprocess_allowed_files and isinstance(node, ast.Call):
+                    if isinstance(node.func, ast.Attribute) and node.func.attr in ("run", "Popen", "call", "check_call", "check_output"):
+                        for kw in node.keywords:
+                            if kw.arg == "shell":
+                                self.assertIsInstance(kw.value, ast.Constant)
+                                self.assertFalse(kw.value.value)
+                    if isinstance(node.func, ast.Attribute) and node.func.attr == "Popen":
+                        for kw in node.keywords:
+                            if kw.arg == "shell":
+                                self.assertIsInstance(kw.value, ast.Constant)
+                                self.assertFalse(kw.value.value)
                 elif isinstance(node, ast.Call):
                     fn = node.func
                     if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
@@ -124,15 +147,28 @@ class SafetyTripwireTests(unittest.TestCase):
         self.assertNotIn("SENTINEL_SECRET_WEM03", out + err)
 
     def test_no_yaml_parser_and_no_config_write(self):
+        # MVP-4: PyYAML SafeLoader is allowed only in the dedicated yaml_config module;
+        # no other production module may import yaml. The active network/config adapter
+        # remains confined to http_client.py and documented adapter modules.
+        yaml_allowed_files = {"yaml_config.py"}
         for path in self._py_files():
+            base = os.path.basename(path)
             with open(path, "r", encoding="utf-8") as fh:
                 text = fh.read()
-            self.assertNotRegex(text, r"(?m)^\s*(import|from)\s+yaml\b")
+            if base == "config_broker.py":
+                # M4-03: local privileged broker is restricted to AF_UNIX IPC only.
+                self.assertIn("AF_UNIX", text)
+                self.assertNotIn("AF_INET", text)
+                self.assertNotIn("AF_PACKET", text)
+                self.assertNotIn("http.client", text)
+                self.assertNotIn("HTTPSConnection", text)
+            if base not in yaml_allowed_files:
+                self.assertNotRegex(text, r"(?m)^\s*(import|from)\s+yaml\b")
+            if base == "yaml_config.py":
+                self.assertIn("yaml.SafeLoader", text)
+                self.assertNotIn("yaml.Loader", text.replace("yaml.SafeLoader", ""))
             for needle in ("/configs", "/cache/", "/group/", "/dns/query", "PUT ", "DELETE "):
-                # Only forbid executable string literals in production modules (not comments/docstrings is hard);
-                # no such literals should be needed by MVP-1.
                 if needle in text and path.endswith("cli.py"):
-                    # CLI help text does not mention these; keep strict.
                     self.fail("forbidden endpoint literal %r in %s" % (needle, path))
 
 

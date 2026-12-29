@@ -48,9 +48,12 @@ class PackagingDocsTests(unittest.TestCase):
         for name in ("linux-install.md", "ee-pilot-guide.md", "uninstall-rollback.md", "mvp2-contracts.md"):
             path = os.path.join(WEM_ROOT, "docs", name)
             self.assertTrue(os.path.isfile(path), name)
-        install = open(os.path.join(WEM_ROOT, "docs", "linux-install.md"), encoding="utf-8").read()
-        pilot = open(os.path.join(WEM_ROOT, "docs", "ee-pilot-guide.md"), encoding="utf-8").read()
-        uninstall = open(os.path.join(WEM_ROOT, "docs", "uninstall-rollback.md"), encoding="utf-8").read()
+        with open(os.path.join(WEM_ROOT, "docs", "linux-install.md"), encoding="utf-8") as fh:
+            install = fh.read()
+        with open(os.path.join(WEM_ROOT, "docs", "ee-pilot-guide.md"), encoding="utf-8") as fh:
+            pilot = fh.read()
+        with open(os.path.join(WEM_ROOT, "docs", "uninstall-rollback.md"), encoding="utf-8") as fh:
+            uninstall = fh.read()
         self.assertIn("NOT PRODUCTION QUALIFIED", install)
         self.assertIn("NOT PRODUCTION QUALIFIED", pilot)
         self.assertIn("NOT PRODUCTION QUALIFIED", uninstall)

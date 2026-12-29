@@ -2,7 +2,7 @@
 from typing import Dict, List, Optional
 
 TOOL_NAME = "wem"
-TOOL_VERSION = "0.2.0-mvp2"
+TOOL_VERSION = "0.4.0-mvp4"
 
 STATES = ("HEALTHY", "SUSPECT", "DEGRADED", "FAILED", "UNKNOWN")
 
@@ -62,6 +62,14 @@ class HistoryError(WemError):
 
 class GenerationError(WemError):
     """Generation contract violation."""
+
+
+class TransactionError(WemError):
+    """Transactional endpoint replacement failure (fail closed, code only)."""
+
+
+class CrashSimulated(Exception):
+    """Test-only hook exception used to simulate a process crash at a stage."""
 
 
 def safe_error_dict(code: str, message: str = "") -> Dict[str, str]:

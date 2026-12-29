@@ -233,7 +233,7 @@ class HistoryStorageTests(unittest.TestCase):
         self.assertEqual(os.stat(os.path.dirname(db_path)).st_mode & 0o777, 0o700)
         con = sqlite3.connect(db_path)
         try:
-            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(con.execute("PRAGMA quick_check").fetchone()[0], "ok")
         finally:
             con.close()
