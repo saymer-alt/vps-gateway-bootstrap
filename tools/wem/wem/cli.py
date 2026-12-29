@@ -22,6 +22,11 @@ from .models import (
 )
 from .maintenance import render_maintenance_human, render_maintenance_json, run_maintenance_dry_run
 from .monitor import run_monitor_once
+from .qualification import (
+    render_qualification_human,
+    render_qualification_json,
+    run_qualification,
+)
 from .transaction import (
     recover_transactions,
     render_transaction_human,
@@ -97,6 +102,15 @@ def build_parser() -> argparse.ArgumentParser:
                        help="explicit bounded Scout executable override (absolute path)")
     rec_p = maint_sub.add_parser("recover", help="recover interrupted transactions from the durable journal")
     _add_common_overrides(rec_p)
+
+    scout_p = sub.add_parser("scout", help="isolated Scout qualification diagnostics (QUALIFICATION_ONLY)")
+    scout_sub = scout_p.add_subparsers(dest="scout_command")
+    qualify_p = scout_sub.add_parser("qualify", help="run bounded isolated Scout qualification (QUALIFICATION_ONLY)")
+    _add_common_overrides(qualify_p)
+    qualify_p.add_argument("--production-config", dest="production_config", default=None,
+                           help="production config used only for path collision/isolation checks")
+    qualify_p.add_argument("--scout-executable", dest="scout_executable", default=None,
+                           help="explicit bounded Scout executable override (absolute path)")
     return parser
 
 
@@ -254,6 +268,31 @@ def run(argv: Optional[List[str]] = None) -> int:
             return EXIT_INTERNAL
         print(render_v2_json(report) if json_out else render_history_human(report))
         return EXIT_OK
+    if command == "scout":
+        if getattr(args, "scout_command", None) != "qualify":
+            parser.print_help(sys.stderr)
+            return EXIT_USAGE
+        config_path = getattr(args, "config", None)
+        json_out = bool(getattr(args, "json", False))
+        if not config_path:
+            return _emit_usage_error("CONFIG_REQUIRED", "--config is required", json_out)
+        try:
+            config = load_config(config_path)
+            report = run_qualification(
+                config, config_path,
+                production_config_path=getattr(args, "production_config", None),
+                scout_executable=getattr(args, "scout_executable", None),
+            )
+        except (ConfigError, ScoutError) as exc:
+            return _emit_usage_error(exc.code, exc.message, json_out)
+        except StorageError as exc:
+            print(_error_text(exc.code, exc.message), file=sys.stderr)
+            return EXIT_STORAGE
+        except Exception:
+            print(_error_text("INTERNAL_ERROR", "unexpected failure"), file=sys.stderr)
+            return EXIT_INTERNAL
+        print(render_qualification_json(report) if json_out else render_qualification_human(report))
+        return int(report.get("exit_code", EXIT_ATTENTION))
     if command == "maintenance":
         maint_cmd = getattr(args, "maintenance_command", None)
         if maint_cmd not in ("dry-run", "run", "recover"):

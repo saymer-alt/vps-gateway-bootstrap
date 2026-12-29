@@ -260,6 +260,65 @@ def _candidate_from_row(row, now_ns):
     return c
 
 
+def current_endpoint_canonical(snap):
+    value = snap.get("effective_active_endpoint") or getattr(snap["entry"], "active_endpoint", None)
+    if not isinstance(value, str):
+        return None
+    try:
+        return split_target(value)[2]
+    except ScoutError:
+        return None
+
+
+def _candidate_endpoint_canonical(candidate):
+    endpoint = candidate.get("endpoint")
+    if not isinstance(endpoint, str):
+        return None
+    try:
+        return split_target(endpoint)[2]
+    except ScoutError:
+        return None
+
+
+def reject_current_endpoint_candidates(candidates_map, current_canonical, now_ns):
+    """Reject cached/current candidates using canonical IP+port identity."""
+    if not current_canonical:
+        return []
+    rejected = []
+    for cid, c in candidates_map.items():
+        if _candidate_endpoint_canonical(c) != current_canonical:
+            continue
+        reasons = list(c.get("reasons") or [])
+        if "CURRENT_ENDPOINT" not in reasons:
+            reasons.append("CURRENT_ENDPOINT")
+        c["reasons"] = reasons
+        c["reasons_json"] = json.dumps(reasons, sort_keys=True)
+        c["suitability"] = "REJECTED"
+        c["qualification"] = "SCOUT_CANDIDATE"
+        c["updated_at_ns"] = now_ns
+        rejected.append(cid)
+    return rejected
+
+
+def rank_suitable_candidates(candidates_map, entry, repeats, current_canonical=None):
+    """Shared candidate ranking used by maintenance and isolated qualification."""
+    out = []
+    for c in candidates_map.values():
+        if c.get("suitability") != "SUITABLE":
+            continue
+        if current_canonical and _candidate_endpoint_canonical(c) == current_canonical:
+            continue
+        if c.get("qualification") != "TUNNEL_VERIFIED":
+            continue
+        if c.get("verification_attempts", 0) != repeats or c.get("verification_successes", 0) != repeats:
+            continue
+        if c.get("profile") != entry.profile or c.get("transport") != entry.transport or c.get("path_kind") != entry.path_kind:
+            continue
+        out.append(c)
+    out.sort(key=lambda c: (-c["verification_successes"], -(c.get("last_verified_ns") or 0), c["candidate_id"]))
+    return out
+
+
 def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=None):
     """Discovery after confirmation, candidate repeated verification, DRY_RUN plan."""
     entry = snap["entry"]
@@ -270,6 +329,13 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=
     if snap["health_state"] == "HEALTHY":
         return {"status": "BLOCKED", "plan_apply_allowed": False, "automatic_changes_allowed": False,
                 "reason_codes": ["HEALTHY_NO_LATENCY_REPLACEMENT"]}, active_records
+    current_canonical = current_endpoint_canonical(snap)
+    if current_canonical is None:
+        return {"status": "BLOCKED", "plan_apply_allowed": False, "automatic_changes_allowed": False,
+                "reason_codes": ["CURRENT_ENDPOINT_UNKNOWN"], "candidate_id": None}, active_records
+    if reject_current_endpoint_candidates(candidates_map, current_canonical, now_ns):
+        if "CURRENT_ENDPOINT" not in plan_reasons:
+            plan_reasons.append("CURRENT_ENDPOINT")
     discover_timeout = _bounded_timeout(
         mcfg.scout_timeout_s, deadline, attempts=1 + max(0, min(3, int(mcfg.scout_retries))))
     if discover_timeout is None:
@@ -301,6 +367,21 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=
             if not canonical:
                 continue
             cid = candidate_id_for(config.instance_id, entry.profile, entry.transport, entry.path_kind, "wg", canonical)
+            if canonical == current_canonical:
+                # Exclude before verification/plan; persist an explicit rejection.
+                if cid not in candidates_map:
+                    candidates_map[cid] = {
+                        "candidate_id": cid, "instance_id": config.instance_id, "profile": entry.profile,
+                        "transport": entry.transport, "path_kind": entry.path_kind, "proto": "wg", "source": "scout",
+                        "first_seen_ns": now_ns, "last_seen_ns": now_ns, "fresh_until_ns": now_ns + mcfg.candidate_ttl_s * SEC,
+                        "last_verified_ns": None, "verification_attempts": 0, "verification_successes": 0,
+                        "verification_failures": 0, "qualification": "SCOUT_CANDIDATE", "suitability": "REJECTED",
+                        "reasons": ["CURRENT_ENDPOINT"], "reasons_json": json.dumps(["CURRENT_ENDPOINT"], sort_keys=True),
+                        "generation_ref": snap["generation_uid"], "updated_at_ns": now_ns, "endpoint": canonical,
+                    }
+                if "CURRENT_ENDPOINT" not in plan_reasons:
+                    plan_reasons.append("CURRENT_ENDPOINT")
+                continue
             new_raw.append((cid, canonical, ep))
     existing_ids = set(c["candidate_id"] for c in candidates_map.values())
     for cid, canonical, ep in new_raw:
@@ -364,13 +445,8 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=
         for r in c.get("reasons") or []:
             if r in ("TRANSPORT_INCOMPATIBLE", "STALE_CANDIDATE") and r not in plan_reasons:
                 plan_reasons.append(r)
-    suitable = [
-        c for c in candidates_map.values()
-        if c.get("suitability") == "SUITABLE" and c.get("fresh_until_ns", 0) >= now_ns
-        and c.get("verification_attempts", 0) == mcfg.active_failure_repeats
-        and c.get("verification_successes", 0) == mcfg.active_failure_repeats
-        and c["profile"] == entry.profile and c["transport"] == entry.transport and c["path_kind"] == entry.path_kind
-    ]
+    reject_current_endpoint_candidates(candidates_map, current_canonical, now_ns)
+    suitable = rank_suitable_candidates(candidates_map, entry, mcfg.active_failure_repeats, current_canonical)
     if incompatible:
         return {"status": "NO_SUITABLE_CANDIDATE", "plan_apply_allowed": False,
                 "automatic_changes_allowed": False, "reason_codes": ["TRANSPORT_INCOMPATIBLE"],
@@ -380,7 +456,6 @@ def _plan_for_failure(config, mcfg, exe, snap, candidates_map, now_ns, deadline=
         return {"status": "NO_SUITABLE_CANDIDATE", "plan_apply_allowed": False,
                 "automatic_changes_allowed": False, "reason_codes": reasons,
                 "candidate_id": None}, active_records
-    suitable.sort(key=lambda c: (-c["verification_successes"], -(c.get("last_verified_ns") or 0), c["candidate_id"]))
     chosen = suitable[0]
     return {
         "status": "PLAN_READY", "mode": "DRY_RUN", "plan_apply_allowed": False,

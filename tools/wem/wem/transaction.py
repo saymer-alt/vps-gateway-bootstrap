@@ -901,6 +901,14 @@ def run_maintenance_transaction(config, now_ns=None, scout_executable=None, adap
 
         if not gate["eligible"]:
             reasons = list(gate["reasons"])
+            if mcfg.mode == "AUTO_MAINTENANCE":
+                conn = _open_read(config)
+                try:
+                    recent = count_recent_auto_attempts(conn, config.instance_id, now_ns - 86400 * SEC)
+                finally:
+                    close_db(conn)
+                if recent >= 1 and "DAILY_REPLACEMENT_LIMIT" not in reasons:
+                    reasons.append("DAILY_REPLACEMENT_LIMIT")
             healthy_only = reasons and all(r in ("HEALTHY_NO_LATENCY_REPLACEMENT", "MAINTENANCE_NOT_CONFIRMED") for r in reasons)
             outcome = "NO_ACTION" if healthy_only else "BLOCKED"
             run_id, proxy_reports, overall = _persist_cycle(
