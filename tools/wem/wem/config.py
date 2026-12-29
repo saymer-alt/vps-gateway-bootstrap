@@ -264,6 +264,24 @@ class TransactionConfig:
 
 
 @dataclass(frozen=True)
+class QualificationConfig:
+    targets: Tuple[str, ...]
+    ports: Tuple[int, ...] = (2408,)
+    max_targets: int = 4
+    max_ports: int = 2
+    max_subprocesses: int = 16
+    max_candidates: int = 4
+    max_verification_candidates: int = 2
+    max_repeats: int = 2
+    request_timeout_s: int = 2
+    process_timeout_s: int = 30
+    cycle_time_budget_s: int = 90
+    proxy_name: Optional[str] = None
+    current_endpoint: Optional[str] = None
+    mode: str = "QUALIFICATION_ONLY"
+
+
+@dataclass(frozen=True)
 class Config:
     schema_version: int
     mihomo: MihomoConfig
@@ -276,6 +294,7 @@ class Config:
     storage: Optional[StorageConfig] = None
     maintenance: Optional[MaintenanceConfig] = None
     transaction: Optional[TransactionConfig] = None
+    qualification: Optional[QualificationConfig] = None
 
 
 def _parse_secret_ref(secret_ref: Any, allow_none: bool) -> Tuple[str, str]:
@@ -623,6 +642,119 @@ def _parse_transaction(value: Any, allowlist: Tuple[AllowlistEntry, ...]) -> Tra
                              broker_socket)
 
 
+def _parse_canonical_endpoint_string(value: Any, name: str) -> str:
+    if not _is_str(value) or not value or any(ch.isspace() for ch in value):
+        raise ConfigError("CONFIG_VALUE", name + " must be a canonical ip:port string")
+    try:
+        if value.startswith("["):
+            if "]:" not in value:
+                raise ValueError("bracket")
+            host, port_text = value[1:].split("]:", 1)
+            ip = ipaddress.ip_address(host)
+            if ip.version != 6:
+                raise ValueError("ipv6")
+            canonical = "[%s]:%d" % (ip.compressed, int(port_text))
+        else:
+            if value.count(":") != 1:
+                raise ValueError("colon")
+            host, port_text = value.rsplit(":", 1)
+            ip = ipaddress.ip_address(host)
+            if ip.version != 4:
+                raise ValueError("ipv4")
+            canonical = "%s:%d" % (ip.compressed, int(port_text))
+        port = int(port_text)
+        if port < 1 or port > 65535:
+            raise ValueError("port")
+        return canonical
+    except (ValueError, IndexError):
+        raise ConfigError("CONFIG_VALUE", name + " must be a canonical ip:port string") from None
+
+
+def _parse_qualification(value: Any, allowlist: Tuple[AllowlistEntry, ...]) -> QualificationConfig:
+    fields = [
+        "mode", "targets", "ports", "max_targets", "max_ports", "max_subprocesses",
+        "max_candidates", "max_verification_candidates", "max_repeats",
+        "request_timeout_s", "process_timeout_s", "cycle_time_budget_s",
+        "proxy_name", "current_endpoint",
+    ]
+    obj = _expect_allowed(value, ["targets"], fields, "CONFIG_INVALID", "qualification")
+    mode = obj.get("mode", "QUALIFICATION_ONLY")
+    if mode != "QUALIFICATION_ONLY":
+        raise ConfigError("CONFIG_VALUE", "qualification.mode must be QUALIFICATION_ONLY")
+    targets_raw = obj["targets"]
+    if type(targets_raw) is not list or not targets_raw:
+        raise ConfigError("CONFIG_VALUE", "qualification.targets must be a non-empty array")
+    targets = []
+    for idx, raw in enumerate(targets_raw):
+        name = "qualification.targets[%d]" % idx
+        if not _is_str(raw) or not raw or any(ch.isspace() for ch in raw):
+            raise ConfigError("CONFIG_VALUE", name + " must be an IPv4 address")
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            raise ConfigError("CONFIG_VALUE", name + " must be an IPv4 address") from None
+        if ip.version != 4:
+            raise ConfigError("CONFIG_VALUE", name + " must be an IPv4 address")
+        text = ip.compressed
+        if text in targets:
+            raise ConfigError("CONFIG_VALUE", "qualification.targets contains duplicates")
+        targets.append(text)
+    max_targets = _expect_int(obj.get("max_targets", 4), 1, 16, "CONFIG_VALUE", "qualification.max_targets")
+    if len(targets) > max_targets:
+        raise ConfigError("CONFIG_VALUE", "qualification.targets exceeds qualification.max_targets")
+    ports_raw = obj.get("ports", [2408])
+    if type(ports_raw) is not list or not ports_raw:
+        raise ConfigError("CONFIG_VALUE", "qualification.ports must be a non-empty array")
+    ports = []
+    for idx, raw in enumerate(ports_raw):
+        port = _expect_int(raw, 1, 65535, "CONFIG_VALUE", "qualification.ports[%d]" % idx)
+        if port in ports:
+            raise ConfigError("CONFIG_VALUE", "qualification.ports contains duplicates")
+        ports.append(port)
+    max_ports = _expect_int(obj.get("max_ports", 2), 1, 8, "CONFIG_VALUE", "qualification.max_ports")
+    if len(ports) > max_ports:
+        raise ConfigError("CONFIG_VALUE", "qualification.ports exceeds qualification.max_ports")
+    max_subprocesses = _expect_int(obj.get("max_subprocesses", 16), 1, 64, "CONFIG_VALUE", "qualification.max_subprocesses")
+    if max_subprocesses < len(ports):
+        raise ConfigError("CONFIG_VALUE", "qualification.max_subprocesses is smaller than qualification.ports")
+    max_candidates = _expect_int(obj.get("max_candidates", 4), 1, 20, "CONFIG_VALUE", "qualification.max_candidates")
+    max_verify = _expect_int(obj.get("max_verification_candidates", 2), 1, 20, "CONFIG_VALUE", "qualification.max_verification_candidates")
+    if max_verify > max_candidates:
+        raise ConfigError("CONFIG_VALUE", "qualification.max_verification_candidates exceeds max_candidates")
+    max_repeats = _expect_int(obj.get("max_repeats", 2), 1, 5, "CONFIG_VALUE", "qualification.max_repeats")
+    request_timeout = _expect_int(obj.get("request_timeout_s", 2), 1, 60, "CONFIG_VALUE", "qualification.request_timeout_s")
+    process_timeout = _expect_int(obj.get("process_timeout_s", 30), 1, 300, "CONFIG_VALUE", "qualification.process_timeout_s")
+    cycle_budget = _expect_int(obj.get("cycle_time_budget_s", 90), 5, 900, "CONFIG_VALUE", "qualification.cycle_time_budget_s")
+    if cycle_budget < process_timeout:
+        # Not a hard failure: multiple short invocations may fit; enforce at runtime.
+        pass
+    proxy_name = obj.get("proxy_name")
+    if proxy_name is not None:
+        if not _is_str(proxy_name) or not proxy_name.strip():
+            raise ConfigError("CONFIG_VALUE", "qualification.proxy_name must be a non-empty string")
+        match = [e for e in allowlist if e.name == proxy_name]
+        if len(match) != 1 or match[0].profile != "DIRECT-WG" or match[0].transport != "wireguard" or match[0].path_kind != "direct":
+            raise ConfigError("CONFIG_QUALIFICATION_TARGET", "qualification.proxy_name must match one DIRECT-WG direct wireguard allowlist entry")
+        target_entry = match[0]
+    else:
+        matches = [e for e in allowlist if e.profile == "DIRECT-WG" and e.transport == "wireguard" and e.path_kind == "direct"]
+        if len(matches) != 1:
+            raise ConfigError("CONFIG_QUALIFICATION_TARGET", "qualification requires exactly one DIRECT-WG allowlist entry or explicit proxy_name")
+        target_entry = matches[0]
+    current_endpoint = obj.get("current_endpoint")
+    if current_endpoint is not None:
+        current_endpoint = _parse_canonical_endpoint_string(current_endpoint, "qualification.current_endpoint")
+    else:
+        current_endpoint = target_entry.active_endpoint
+    if not current_endpoint:
+        raise ConfigError("CONFIG_VALUE", "qualification requires current_endpoint or allowlist active_endpoint")
+    return QualificationConfig(
+        tuple(targets), tuple(ports), max_targets, max_ports, max_subprocesses,
+        max_candidates, max_verify, max_repeats, request_timeout, process_timeout,
+        cycle_budget, target_entry.name, current_endpoint, mode,
+    )
+
+
 def validate_config_data(data: Any) -> Config:
     if type(data) is not dict:
         raise ConfigError("CONFIG_INVALID", "config must be an object")
@@ -643,18 +775,19 @@ def validate_config_data(data: Any) -> Config:
     _expect_allowed(
         data,
         ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard"],
-        ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard", "maintenance", "transaction"],
+        ["schema_version", "instance_id", "mihomo", "monitor", "storage", "allowlist", "scout", "health_policy", "mass_guard", "maintenance", "transaction", "qualification"],
         "CONFIG_INVALID",
         "config",
     )
     mihomo, scout, allow, health, mass_guard, monitor, storage, instance_id = _parse_common_sections(data, True, True)
     maintenance = _parse_maintenance(data["maintenance"]) if "maintenance" in data else None
     transaction = _parse_transaction(data["transaction"], allow) if "transaction" in data else None
+    qualification = _parse_qualification(data["qualification"], allow) if "qualification" in data else None
     if maintenance is not None and maintenance.mode == "AUTO_MAINTENANCE" and transaction is None:
         raise ConfigError("CONFIG_TRANSACTION_REQUIRED", "AUTO_MAINTENANCE requires a transaction section")
     if maintenance is not None and maintenance.mode == "DRY_RUN" and maintenance.auto_maintenance_enabled:
         raise ConfigError("CONFIG_MODE_CONFLICT", "DRY_RUN cannot enable automatic maintenance")
-    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage, maintenance, transaction)
+    return Config(2, mihomo, scout, allow, health, mass_guard, instance_id, monitor, storage, maintenance, transaction, qualification)
 
 
 def load_config(path: str) -> Config:

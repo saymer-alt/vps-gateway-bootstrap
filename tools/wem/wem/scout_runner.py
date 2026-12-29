@@ -169,13 +169,27 @@ def split_target(endpoint):
         raise ScoutError("ACTIVE_ENDPOINT_INVALID", "target endpoint must be canonical ip:port") from None
 
 
-def build_scan_args(request_timeout_s=2, account_file=None, stream_json=False, target_ip=None, target_port=None):
+def build_scan_args(request_timeout_s=2, account_file=None, stream_json=False,
+                    target_ip=None, target_port=None, target_ips=None):
     """Build official WARPScout v0.19.0 scan arguments (no shell; strict option list)."""
     args = ["scan", "-p", "wg", "-P", "-no-report", "-t", str(int(request_timeout_s))]
     args.append("-stream-json" if stream_json else "-json")
     if account_file:
         args.extend(["-a", account_file])
-    if target_ip is not None and target_port is not None:
+    if target_ips is not None:
+        if target_ip is not None:
+            raise ScoutError("SCOUT_TARGETS_INVALID", "Scout target list and single target are mutually exclusive")
+        if not isinstance(target_ips, (list, tuple)) or not target_ips:
+            raise ScoutError("SCOUT_TARGETS_INVALID", "Scout target list is empty or invalid")
+        if target_port is None:
+            raise ScoutError("SCOUT_TARGETS_INVALID", "Scout target list requires a port")
+        clean = []
+        for value in target_ips:
+            if not isinstance(value, str) or not value or any(ch.isspace() for ch in value) or "," in value:
+                raise ScoutError("SCOUT_TARGETS_INVALID", "Scout target address is invalid")
+            clean.append(value)
+        args.extend(["-target", ",".join(clean), "-port", str(int(target_port))])
+    elif target_ip is not None and target_port is not None:
         args.extend(["-target", str(target_ip), "-port", str(int(target_port))])
     return args
 
@@ -190,11 +204,33 @@ def _parse_scout_output(raw, stream_json=False):
         raise ScoutError("SCOUT_MALFORMED", "Scout output is not valid JSON/stream-json") from None
 
 
+def _is_complete_negative_result(normalized, expected_total=None):
+    """WarpScout v0.19.0 completed-empty JSON result (exit 1 path in main.go:183-190)."""
+    if not isinstance(normalized, dict):
+        return False
+    if normalized.get("proto") != "wg":
+        return False
+    if normalized.get("working_count") != 0:
+        return False
+    if normalized.get("working") != [] or normalized.get("torn") != [] or normalized.get("picks") != []:
+        return False
+    if normalized.get("best") is not None:
+        return False
+    total = normalized.get("total")
+    if type(total) is not int or total < 1:
+        return False
+    if expected_total is not None and total != expected_total:
+        return False
+    return True
+
+
 def run_scout_discover(executable, timeout_s, max_stdout_bytes, max_stderr_bytes, max_candidates,
-                       retries=0, request_timeout_s=2, account_file=None, stream_json=False):
+                       retries=0, request_timeout_s=2, account_file=None, stream_json=False,
+                       target_ips=None, target_port=None):
     last_code = "SCOUT_PROCESS_ERROR"
     attempts = 1 + max(0, min(3, int(retries)))
-    args = build_scan_args(request_timeout_s=request_timeout_s, account_file=account_file, stream_json=stream_json)
+    args = build_scan_args(request_timeout_s=request_timeout_s, account_file=account_file,
+                           stream_json=stream_json, target_ips=target_ips, target_port=target_port)
     for _ in range(attempts):
         res = bounded_run(executable, args, timeout_s, max_stdout_bytes, max_stderr_bytes)
         if res["timed_out"]:
@@ -203,13 +239,27 @@ def run_scout_discover(executable, timeout_s, max_stdout_bytes, max_stderr_bytes
         if res["output_limit"]:
             last_code = "SCOUT_OUTPUT_LIMIT"
             continue
-        if res["returncode"] != 0:
+        if res["orphans_killed"]:
+            last_code = "SCOUT_PROCESS_ERROR"
+            continue
+        returncode = res["returncode"]
+        if returncode not in (0, 1):
+            last_code = "SCOUT_NONZERO_EXIT"
+            continue
+        if returncode == 1 and not res["stdout"].strip():
             last_code = "SCOUT_NONZERO_EXIT"
             continue
         try:
             normalized = _parse_scout_output(res["stdout"], stream_json=stream_json)
         except ScoutError as exc:
-            last_code = "SCOUT_MALFORMED" if exc.code in ("SCOUT_MALFORMED", "SCOUT_MALFORMED_JSON") else (exc.code if exc.code.startswith("SCOUT_") else "SCOUT_MALFORMED")
+            if returncode == 1:
+                last_code = exc.code if exc.code.startswith("SCOUT_") else "SCOUT_NONZERO_EXIT"
+            else:
+                last_code = "SCOUT_MALFORMED" if exc.code in ("SCOUT_MALFORMED", "SCOUT_MALFORMED_JSON") else (exc.code if exc.code.startswith("SCOUT_") else "SCOUT_MALFORMED")
+            continue
+        expected_total = len(target_ips) if target_ips is not None else None
+        if returncode == 1 and not _is_complete_negative_result(normalized, expected_total=expected_total):
+            last_code = "SCOUT_NONZERO_EXIT"
             continue
         if normalized.get("proto") != "wg":
             # structurally valid but incompatible for DIRECT-WG active discovery
@@ -229,9 +279,16 @@ def run_scout_verify(executable, target_ip, target_port, canonical_target, timeo
         raise ScoutError("SCOUT_TIMEOUT", "Scout verification timed out")
     if res["output_limit"]:
         raise ScoutError("SCOUT_OUTPUT_LIMIT", "Scout verification output exceeded limit")
-    if res["returncode"] != 0:
+    if res["orphans_killed"]:
+        raise ScoutError("SCOUT_PROCESS_ERROR", "Scout verification left orphan processes")
+    returncode = res["returncode"]
+    if returncode not in (0, 1):
         raise ScoutError("SCOUT_NONZERO_EXIT", "Scout verification exited non-zero")
+    if returncode == 1 and not res["stdout"].strip():
+        raise ScoutError("SCOUT_NONZERO_EXIT", "Scout verification exited non-zero without a result")
     normalized = _parse_scout_output(res["stdout"], stream_json=stream_json)
+    if returncode == 1 and not _is_complete_negative_result(normalized, expected_total=1):
+        raise ScoutError("SCOUT_NONZERO_EXIT", "Scout verification exited non-zero without a complete negative report")
     for ep in normalized.get("working", []):
         if ep.get("canonical_endpoint") == canonical_target and ep.get("measured") is True and ep.get("torn") is False:
             return {"success": True, "reason_code": "TUNNEL_VERIFY_OK"}
